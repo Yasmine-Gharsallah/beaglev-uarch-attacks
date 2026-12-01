@@ -1,0 +1,971 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Micro-architectural Attacks on a RISC-V Computer — Progress Report</title>
+<style>
+  :root{
+    --ink:#1a1a1a; --muted:#555; --line:#d8d6cf; --accent:#534AB7;
+    --teal:#0F6E56; --purple:#3C3489; --coral:#993C1D; --bg-soft:#f4f3ee;
+  }
+  *{ -webkit-print-color-adjust:exact; print-color-adjust:exact; box-sizing:border-box; }
+  html{ font-family:"Segoe UI",Helvetica,Arial,sans-serif; color:var(--ink); line-height:1.55; font-size:11pt; }
+  body{ margin:0; }
+  @page{ size:A4; margin:18mm 16mm; }
+  .wrap{ max-width:720px; margin:0 auto; padding:0 4mm; }
+  h1{ font-size:21pt; font-weight:600; line-height:1.2; margin:0 0 4px; }
+  h2{ font-size:15pt; font-weight:600; color:var(--accent); border-bottom:2px solid var(--line); padding-bottom:4px; margin:26px 0 10px; }
+  h3{ font-size:12.5pt; font-weight:600; margin:18px 0 6px; }
+  p{ margin:8px 0; }
+  code,pre{ font-family:"Consolas","SF Mono",monospace; font-size:9.5pt; }
+  code{ background:var(--bg-soft); padding:1px 4px; border-radius:3px; }
+  pre{ background:var(--bg-soft); border:1px solid var(--line); border-radius:6px; padding:9px 11px; overflow:auto; line-height:1.4; }
+  table{ border-collapse:collapse; width:100%; margin:10px 0; font-size:10pt; }
+  th,td{ border:1px solid var(--line); padding:5px 8px; text-align:left; vertical-align:top; }
+  th{ background:var(--bg-soft); font-weight:600; }
+  figure{ margin:16px 0; text-align:center; }
+  figcaption{ font-size:9pt; color:var(--muted); margin-top:6px; text-align:left; }
+  .cap-num{ font-weight:600; color:var(--ink); }
+  .page-break{ page-break-before:always; }
+  .title-page{ height:255mm; display:flex; flex-direction:column; justify-content:center; }
+  .subtitle{ font-size:13pt; color:var(--muted); margin-top:6px; }
+  .meta{ margin-top:40px; font-size:10.5pt; color:var(--muted); }
+  .meta b{ color:var(--ink); }
+  .abstract{ background:var(--bg-soft); border-left:4px solid var(--accent); padding:12px 16px; border-radius:4px; margin:18px 0; }
+  .key{ background:#eef6f2; border:1px solid #bfe0d2; border-radius:6px; padding:10px 14px; margin:14px 0; }
+  .warn{ background:#fdf0ea; border:1px solid #f0c4b2; border-radius:6px; padding:10px 14px; margin:14px 0; }
+  ul,ol{ margin:8px 0 8px 2px; padding-left:20px; }
+  li{ margin:4px 0; }
+  .toc a{ color:var(--ink); text-decoration:none; }
+  .toc li{ margin:3px 0; }
+  .small{ font-size:9.5pt; color:var(--muted); }
+  svg{ max-width:100%; height:auto; }
+  .fig-box{ border:1px solid var(--line); border-radius:8px; padding:10px; background:#fff; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<!-- ================= TITLE ================= -->
+<section class="title-page">
+  <div style="font-size:10.5pt; letter-spacing:2px; color:var(--accent); text-transform:uppercase;">Progress report · Phases 0–2</div>
+  <h1>Micro-architectural Attacks on a RISC-V Computer</h1>
+  <div class="subtitle">Cache side-channel attacks on a BeagleV Fire (SiFive U54 / PolarFire SoC): from timing primitive to first-round AES key recovery</div>
+  <div class="meta">
+    <p><b>Platform:</b> BeagleV Fire — Microchip PolarFire SoC, 4 × SiFive U54 (RV64GC)</p>
+    <p><b>Scope:</b> 180–200 hour project — replicate, adapt, extend classic cache attacks</p>
+    <p><b>Status:</b> cache-timing toolchain, two-process covert channel, and working
+       first-round AES T-table key recovery, all demonstrated on hardware.</p>
+    <p class="small" style="margin-top:28px;">This report documents everything completed so far,
+       written to be understandable without prior side-channel background. Figures use data measured
+       directly on the board.</p>
+  </div>
+</section>
+
+<!-- ================= ABSTRACT + TOC ================= -->
+<section class="page-break">
+<h2>Abstract</h2>
+<div class="abstract">
+Micro-architectural attacks extract secrets by measuring the non-functional side effects of
+shared processor hardware — caches, in particular — rather than by reading protected memory.
+They are well studied on x86 and ARM. This project replicates them on <b>RISC-V</b>, a young open
+instruction-set architecture, on a BeagleV Fire board. We first characterise the processor's cache
+hierarchy (measuring a three-level latency ladder of L1 = 5, L2 = 28, DRAM ≈ 187 cycles), then build a
+timing primitive that distinguishes a cache <i>hit</i> from a <i>miss</i>. On that foundation we build a
+cross-process <b>covert channel</b> (98.98 % accuracy) and a <b>first-round AES-128 key-recovery
+attack</b>. The single-process attack recovers the full round-1 result — the top nibble of all 16 key
+bytes (16/16), reducing the 128-bit key to a 2<sup>64</sup> search. We then mount the real Stage 1
+threat model: a separate victim process holding a secret key and a separate attacker process that
+recovers <b>all 16 key-byte nibbles across the process boundary</b> (in under a minute), with the key
+never leaving the victim's memory. We also report the RISC-V–specific adaptations required — most importantly the absence
+of a cache-flush instruction, which rules out the textbook Flush+Reload technique and forces an
+eviction-based approach, and we quantify the cost of naïve eviction on this in-order, blocking-cache
+core. All results are reproduced on the physical device.
+</div>
+
+<h2>Contents</h2>
+<ol class="toc">
+  <li><a href="#intro">Introduction and goals</a></li>
+  <li><a href="#bg">Background: caches and cache side channels</a></li>
+  <li><a href="#plat">Experimental platform and Phase 0 characterisation</a></li>
+  <li><a href="#prim">Phase 1: the timing primitive and cache readout</a></li>
+  <li><a href="#covert">Phase 1: a two-process covert channel</a></li>
+  <li><a href="#aes">Phase 2: attacking AES round 1</a></li>
+  <li><a href="#results">Consolidated results</a></li>
+  <li><a href="#disc">Discussion and analysis</a></li>
+  <li><a href="#road">Roadmap and future work</a></li>
+  <li><a href="#concl">Conclusion</a></li>
+  <li><a href="#refs">References</a></li>
+</ol>
+</section>
+
+<!-- ================= 1. INTRO ================= -->
+<section class="page-break" id="intro">
+<h2>1. Introduction and goals</h2>
+
+<p>When a processor runs a program, it leaves traces in hardware that are invisible to the program's
+logic but observable through timing: which data is cached, which branch was predicted, how long an
+instruction took. A <b>micro-architectural side-channel attack</b> turns these traces into leaked
+secrets. The canonical example, and the one this project targets first, is the <b>cache</b>.</p>
+
+<p>These attacks are mature on Intel/AMD (x86) and ARM processors. <b>RISC-V</b> is an open, free,
+and comparatively new instruction-set architecture with many independent hardware implementations.
+The question this project asks is simple: <i>do the classic cache attacks still work on a real
+RISC-V computer, and what has to change to make them work?</i> The platform is the
+<b>BeagleV&nbsp;Fire</b>, a single-board computer built around Microchip's PolarFire SoC, whose
+application cores are SiFive U54 RISC-V cores.</p>
+
+<h3>1.1 The three-stage plan</h3>
+<p>The work is organised around three progressively harder isolation scenarios. In each, two
+programs that should not be able to communicate nonetheless exchange information through the cache:</p>
+
+<table>
+<tr><th>Stage</th><th>Setup</th><th>Shared hardware exploited</th><th>What it demonstrates</th></tr>
+<tr><td>1</td><td>Two processes on the <b>same core</b></td><td>the core's private <b>L1</b> cache</td><td>the attack works in the easiest case</td></tr>
+<tr><td>2</td><td>Two processes on <b>different cores</b></td><td>the <b>L2</b> cache shared by all cores</td><td>the leak survives when L1 is not shared</td></tr>
+<tr><td>3</td><td>Different cores, in separate <b>containers</b></td><td>still the shared <b>L2</b></td><td>OS isolation is not a hardware boundary</td></tr>
+</table>
+
+<p>For every stage the methodology is the same two steps: first a <b>covert channel</b> (where both
+parties are our own cooperating code — this proves the channel physically exists and lets us measure
+its reliability), then a true <b>side channel</b> (where the victim is an innocent AES encryption and
+the attacker merely spies). This report covers Stage 1 and the shared foundations.</p>
+
+<div class="key">
+<b>First concrete target.</b> The first attack recovers bits of a secret AES-128 key from the
+<b>first round</b> of encryption, because there the table-lookup index is simply
+<code>plaintext XOR key</code> — a clean function of a known input and the secret.
+</div>
+</section>
+
+<!-- ================= 2. BACKGROUND ================= -->
+<section class="page-break" id="bg">
+<h2>2. Background: caches and cache side channels</h2>
+
+<h3>2.1 What a cache is</h3>
+<p>Main memory (DRAM) is large but slow. To hide that latency, the processor keeps recently used data
+in small, fast <b>caches</b> close to the core. Data moves between cache and memory in fixed-size
+blocks called <b>cache lines</b> (64 bytes on this machine). The cache is organised as a grid of
+<b>sets</b> and <b>ways</b>: a memory address is mapped — by some of its bits — to exactly one set,
+and each set has a fixed number of slots (ways) that can hold lines mapping to it. When a set is full
+and a new line arrives, an existing line is <b>evicted</b>. Caches are layered: a tiny, fast,
+per-core <b>L1</b>, and a larger, slower <b>L2</b> shared between cores.</p>
+
+<figure>
+  <div class="fig-box">
+  <!-- Fig 1: hierarchy -->
+  <svg viewBox="0 0 680 300" xmlns="http://www.w3.org/2000/svg">
+    <g font-family="Segoe UI,Arial" font-size="12">
+    <!-- cores -->
+    <!-- core template -->
+    <g>
+      <rect x="20" y="20" width="150" height="78" rx="6" fill="#fff" stroke="#9a97d6"/>
+      <text x="95" y="38" text-anchor="middle" font-weight="600" fill="#3C3489">Core 0 (U54)</text>
+      <rect x="30" y="48" width="63" height="40" rx="4" fill="#eef" stroke="#9a97d6"/>
+      <text x="61" y="66" text-anchor="middle" font-size="10" fill="#3C3489">L1-I</text>
+      <text x="61" y="80" text-anchor="middle" font-size="10" fill="#3C3489">32 KB</text>
+      <rect x="98" y="48" width="63" height="40" rx="4" fill="#d9f0e7" stroke="#1D9E75"/>
+      <text x="129" y="66" text-anchor="middle" font-size="10" fill="#0F6E56">L1-D</text>
+      <text x="129" y="80" text-anchor="middle" font-size="10" fill="#0F6E56">32 KB</text>
+    </g>
+    <g transform="translate(170,0)">
+      <rect x="20" y="20" width="150" height="78" rx="6" fill="#fff" stroke="#9a97d6"/>
+      <text x="95" y="38" text-anchor="middle" font-weight="600" fill="#3C3489">Core 1 (U54)</text>
+      <rect x="30" y="48" width="63" height="40" rx="4" fill="#eef" stroke="#9a97d6"/>
+      <text x="61" y="66" text-anchor="middle" font-size="10" fill="#3C3489">L1-I</text>
+      <text x="61" y="80" text-anchor="middle" font-size="10" fill="#3C3489">32 KB</text>
+      <rect x="98" y="48" width="63" height="40" rx="4" fill="#d9f0e7" stroke="#1D9E75"/>
+      <text x="129" y="66" text-anchor="middle" font-size="10" fill="#0F6E56">L1-D</text>
+      <text x="129" y="80" text-anchor="middle" font-size="10" fill="#0F6E56">32 KB</text>
+    </g>
+    <g transform="translate(340,0)">
+      <rect x="20" y="20" width="150" height="78" rx="6" fill="#fff" stroke="#9a97d6"/>
+      <text x="95" y="38" text-anchor="middle" font-weight="600" fill="#3C3489">Core 2 (U54)</text>
+      <rect x="30" y="48" width="63" height="40" rx="4" fill="#eef" stroke="#9a97d6"/>
+      <text x="61" y="66" text-anchor="middle" font-size="10" fill="#3C3489">L1-I</text>
+      <text x="61" y="80" text-anchor="middle" font-size="10" fill="#3C3489">32 KB</text>
+      <rect x="98" y="48" width="63" height="40" rx="4" fill="#d9f0e7" stroke="#1D9E75"/>
+      <text x="129" y="66" text-anchor="middle" font-size="10" fill="#0F6E56">L1-D</text>
+      <text x="129" y="80" text-anchor="middle" font-size="10" fill="#0F6E56">32 KB</text>
+    </g>
+    <g transform="translate(510,0)">
+      <rect x="20" y="20" width="150" height="78" rx="6" fill="#fff" stroke="#9a97d6"/>
+      <text x="95" y="38" text-anchor="middle" font-weight="600" fill="#3C3489">Core 3 (U54)</text>
+      <rect x="30" y="48" width="63" height="40" rx="4" fill="#eef" stroke="#9a97d6"/>
+      <text x="61" y="66" text-anchor="middle" font-size="10" fill="#3C3489">L1-I</text>
+      <text x="61" y="80" text-anchor="middle" font-size="10" fill="#3C3489">32 KB</text>
+      <rect x="98" y="48" width="63" height="40" rx="4" fill="#d9f0e7" stroke="#1D9E75"/>
+      <text x="129" y="66" text-anchor="middle" font-size="10" fill="#0F6E56">L1-D</text>
+      <text x="129" y="80" text-anchor="middle" font-size="10" fill="#0F6E56">32 KB</text>
+    </g>
+    <!-- connectors -->
+    <g stroke="#888" stroke-width="1.4">
+      <line x1="115" y1="98" x2="115" y2="135"/>
+      <line x1="285" y1="98" x2="285" y2="135"/>
+      <line x1="455" y1="98" x2="455" y2="135"/>
+      <line x1="625" y1="98" x2="625" y2="135"/>
+    </g>
+    <!-- L2 -->
+    <rect x="20" y="135" width="640" height="52" rx="6" fill="#e5e3f7" stroke="#534AB7"/>
+    <text x="340" y="158" text-anchor="middle" font-weight="600" fill="#3C3489">Shared L2 cache — 2 MB · 32-way · 1024 sets</text>
+    <text x="340" y="175" text-anchor="middle" font-size="10" fill="#534AB7">all four cores meet here (Stage 2 &amp; 3)</text>
+    <line x1="340" y1="187" x2="340" y2="215" stroke="#888" stroke-width="1.4"/>
+    <!-- DRAM -->
+    <rect x="210" y="215" width="260" height="46" rx="6" fill="#f1efe8" stroke="#888"/>
+    <text x="340" y="243" text-anchor="middle" font-weight="600" fill="#444">Main memory (DRAM)</text>
+    </g>
+  </svg>
+  </div>
+  <figcaption><span class="cap-num">Figure 1.</span> The BeagleV Fire cache hierarchy as measured in
+  Phase 0. Each core has a private L1 (green = the data cache we exploit in Stage 1). All four cores
+  share one L2 (the channel for Stages 2 and 3).</figcaption>
+</figure>
+
+<h3>2.2 How an address becomes a cache location</h3>
+<p>The low bits of an address decide where it goes. The bottom 6 bits (0–5) pick the byte inside a
+64-byte line and are ignored for caching. The next bits select the <b>set</b>: L1 has 64 sets so it
+uses bits 6–11; L2 has 1024 sets so it uses bits 6–15. The remaining high bits form the <b>tag</b>
+the cache stores to identify the line. Two facts matter for the attack: (i) addresses that are a
+multiple of 4096 bytes apart fall in the <i>same</i> L1 set — this lets us build an "eviction set";
+and (ii) an AES lookup table of 1 KB occupies exactly 16 lines (1024 ÷ 64), so observing <i>which
+line</i> was used reveals the top 4 bits of the table index.</p>
+
+<figure>
+  <div class="fig-box">
+  <!-- Fig 2: address decomposition -->
+  <svg viewBox="0 0 680 230" xmlns="http://www.w3.org/2000/svg">
+    <g font-family="Segoe UI,Arial" font-size="11">
+    <text x="20" y="24" font-weight="600" fill="#3C3489">L1 data cache — 64 sets</text>
+    <rect x="20" y="34" width="300" height="42" fill="#f1efe8" stroke="#888"/>
+    <text x="170" y="56" text-anchor="middle">Tag — bits 63:12</text>
+    <rect x="320" y="34" width="190" height="42" fill="#d9f0e7" stroke="#1D9E75"/>
+    <text x="415" y="52" text-anchor="middle" fill="#0F6E56">Set index 11:6</text>
+    <text x="415" y="68" text-anchor="middle" font-size="9" fill="#0F6E56">→ one of 64 sets</text>
+    <rect x="510" y="34" width="150" height="42" fill="#f1efe8" stroke="#888"/>
+    <text x="585" y="52" text-anchor="middle">Offset 5:0</text>
+    <text x="585" y="68" text-anchor="middle" font-size="9">→ byte in line</text>
+
+    <text x="20" y="118" font-weight="600" fill="#3C3489">L2 cache — 1024 sets</text>
+    <rect x="20" y="128" width="250" height="42" fill="#f1efe8" stroke="#888"/>
+    <text x="145" y="150" text-anchor="middle">Tag — bits 63:16</text>
+    <rect x="270" y="128" width="240" height="42" fill="#e5e3f7" stroke="#534AB7"/>
+    <text x="390" y="146" text-anchor="middle" fill="#3C3489">Set index 15:6</text>
+    <text x="390" y="162" text-anchor="middle" font-size="9" fill="#534AB7">→ one of 1024 sets</text>
+    <rect x="510" y="128" width="150" height="42" fill="#f1efe8" stroke="#888"/>
+    <text x="585" y="150" text-anchor="middle">Offset 5:0</text>
+
+    <text x="20" y="205" font-size="9.5" fill="#555">A 64-byte line = 16 four-byte table entries, so the cache line reveals the top 4 bits of a table index.</text>
+    </g>
+  </svg>
+  </div>
+  <figcaption><span class="cap-num">Figure 2.</span> How an address is split into tag, set index and
+  line offset. The set-index field is where a secret-dependent table access leaks: it determines the
+  cache set, and therefore the timing signature, the attacker observes.</figcaption>
+</figure>
+
+<h3>2.3 The timing side channel and attack techniques</h3>
+<p>The entire attack rests on one measurable fact: reading cached data is fast; reading uncached data
+is slow. If the attacker can time its own accesses precisely, it can infer which lines a victim
+touched. The standard techniques differ in <i>how</i> they force and detect cache state:</p>
+<ul>
+<li><b>Flush+Reload</b> — flush a shared line, let the victim run, time a reload. Precise, but needs
+a flush instruction and shared memory.</li>
+<li><b>Evict+Reload</b> — like the above, but <i>evict</i> the line by accessing other addresses
+instead of flushing (needed when no flush instruction exists — our case).</li>
+<li><b>Prime+Probe</b> — fill a cache set with your own data, let the victim run, then detect which
+of your lines were evicted. Needs no shared memory, so it is the technique for Stage 3.</li>
+</ul>
+<div class="warn">
+<b>RISC-V adaptation.</b> x86 provides an unprivileged <code>clflush</code> instruction; the classic
+literature relies on it. The U54's ISA string is <code>rv64imafdc</code> — it has <b>no cache-block
+(Zicbom) extension</b>, so there is no user-space flush. This project therefore uses
+<b>eviction-based</b> techniques throughout, which is the single most important porting difference
+from the x86 attacks.
+</div>
+
+<h3>2.4 Why table-based AES leaks</h3>
+<p>Fast software AES precomputes four 1 KB lookup tables (<code>Te0..Te3</code>) and implements each
+round as table lookups plus XORs. In the very first round, the state is simply
+<code>plaintext XOR key</code>, so the index used to read <code>Te0</code> for byte <i>i</i> is
+<code>p[i] XOR k[i]</code>. Because a cache line holds 16 entries, the <i>line</i> touched is
+<code>(p[i] XOR k[i]) &gt;&gt; 4</code>, and since XOR is bitwise this equals
+<code>(p[i]&gt;&gt;4) XOR (k[i]&gt;&gt;4)</code>. With a chosen plaintext, observing which line was used
+reveals the <b>top nibble of the key byte</b>.</p>
+
+<figure>
+  <div class="fig-box">
+  <svg viewBox="0 0 680 150" xmlns="http://www.w3.org/2000/svg">
+    <g font-family="Segoe UI,Arial" font-size="11">
+    <rect x="20" y="40" width="90" height="40" rx="4" fill="#e6f1fb" stroke="#185FA5"/>
+    <text x="65" y="58" text-anchor="middle" font-size="10" fill="#0C447C">plaintext p[i]</text>
+    <text x="65" y="73" text-anchor="middle" font-size="9" fill="#0C447C">(known)</text>
+    <text x="123" y="65" text-anchor="middle" font-size="16">⊕</text>
+    <rect x="140" y="40" width="90" height="40" rx="4" fill="#fde9e2" stroke="#993C1D"/>
+    <text x="185" y="58" text-anchor="middle" font-size="10" fill="#993C1D">key k[i]</text>
+    <text x="185" y="73" text-anchor="middle" font-size="9" fill="#993C1D">(secret)</text>
+    <text x="250" y="65" text-anchor="middle" font-size="16">=</text>
+    <rect x="270" y="40" width="130" height="40" rx="4" fill="#f1efe8" stroke="#888"/>
+    <text x="335" y="58" text-anchor="middle" font-size="10">index = p[i]⊕k[i]</text>
+    <text x="335" y="73" text-anchor="middle" font-size="9">top nibble selects line</text>
+    <line x1="400" y1="60" x2="440" y2="60" stroke="#888" stroke-width="1.4" marker-end="url(#ah)"/>
+    <defs><marker id="ah" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#888"/></marker></defs>
+    <!-- 16 lines of Te0 -->
+    <text x="520" y="24" text-anchor="middle" font-size="10" fill="#0F6E56">Te0 — 16 cache lines</text>
+    <g>
+      <rect x="450" y="30" width="140" height="12" fill="#f1efe8" stroke="#bbb"/>
+      <rect x="450" y="42" width="140" height="12" fill="#d9f0e7" stroke="#1D9E75"/>
+      <rect x="450" y="54" width="140" height="12" fill="#f1efe8" stroke="#bbb"/>
+      <rect x="450" y="66" width="140" height="12" fill="#f1efe8" stroke="#bbb"/>
+      <rect x="450" y="78" width="140" height="12" fill="#f1efe8" stroke="#bbb"/>
+      <rect x="450" y="90" width="140" height="12" fill="#f1efe8" stroke="#bbb"/>
+    </g>
+    <text x="600" y="51" font-size="9" fill="#0F6E56">← touched line</text>
+    <text x="20" y="128" font-size="9.5" fill="#555">The attacker learns which green line was accessed, hence (p[i]⊕k[i])≫4, hence the top nibble of k[i].</text>
+    </g>
+  </svg>
+  </div>
+  <figcaption><span class="cap-num">Figure 3.</span> The first-round leak. The lookup index is a
+  direct XOR of a known plaintext byte and a secret key byte; the cache line that is touched exposes
+  the top four bits of that XOR, and therefore of the key byte.</figcaption>
+</figure>
+</section>
+
+<!-- ================= 3. PLATFORM / PHASE 0 ================= -->
+<section class="page-break" id="plat">
+<h2>3. Experimental platform and Phase 0 characterisation</h2>
+
+<p>Before attacking anything we measured the machine, because the attack parameters (line size, set
+count, eviction-set construction, timer choice) all depend on these numbers. The board was accessed
+over its USB network interface through the Cockpit web console's terminal; all programs are compiled
+and run natively on the board with <code>gcc</code>.</p>
+
+<table>
+<tr><th>Property</th><th>Measured value</th><th>Consequence for the attack</th></tr>
+<tr><td>Cores</td><td>4 × SiFive U54 (ids 0–3), in-order</td><td>enough for same-core and cross-core stages; no speculation → no Spectre/Meltdown</td></tr>
+<tr><td>ISA</td><td><code>rv64imafdc</code></td><td>no flush instruction, no hardware AES</td></tr>
+<tr><td>L1 data cache</td><td>32 KB, 8-way, 64 B line, 64 sets, private</td><td>Stage 1 target; eviction set needs 8 congruent lines</td></tr>
+<tr><td>L2 cache</td><td>2 MB, 32-way, 64 B line, 1024 sets, shared</td><td>Stage 2/3 target; eviction set needs 32 congruent lines</td></tr>
+<tr><td>Cycle counter</td><td><code>rdcycle</code> usable in user space</td><td>1-cycle-resolution timer — ideal</td></tr>
+<tr><td>Latency ladder</td><td><b>L1 = 5, L2 = 28, DRAM ≈ 187</b> cycles (measured)</td><td>three clearly separated timing levels to distinguish by</td></tr>
+<tr><td>Toolchain</td><td>gcc, make, taskset, docker present</td><td>can build on-device, pin cores, and run containers (Stage 3)</td></tr>
+</table>
+
+<p>The three-level <b>latency ladder</b> (L1 = 5, L2 = 28, DRAM ≈ 187 cycles) is worth stating
+explicitly, because the choice of where to place a hit/miss threshold depends on it. Detecting
+residency <i>in L1</i> uses a threshold between 5 and 28; detecting residency <i>anywhere in cache</i>
+(L1 or L2) versus DRAM uses a threshold between 28 and 187. The two choices trade speed against
+robustness, as Sections 6.3 and 6.5 show.</p>
+
+<p>Two of these deserve emphasis as <i>findings</i>, not mere configuration. First, user-space access
+to <code>rdcycle</code> is often disabled on security-hardened systems precisely to hinder these
+attacks; here it is open, giving a clean 1-cycle timer. Second, the absence of a flush instruction
+(discussed above) shapes the entire methodology.</p>
+</section>
+
+<!-- ================= 4. PRIMITIVE ================= -->
+<section class="page-break" id="prim">
+<h2>4. Phase 1: the timing primitive and cache readout</h2>
+
+<h3>4.1 Seeing the cache</h3>
+<p>The first program measures how long it takes to read one memory location in two situations: when
+it is cached (we access it, then time a second access) and when it is not (we evict it first). Because
+there is no flush instruction, eviction is produced by reading a 4 MB buffer — larger than the 2 MB
+L2 — which displaces everything, including our target line. We collected 2000 samples of each.</p>
+
+<figure>
+  <div class="fig-box">
+  <!-- Fig 4: hit/miss histogram with real data -->
+  <svg viewBox="0 0 680 260" xmlns="http://www.w3.org/2000/svg">
+    <g font-family="Segoe UI,Arial" font-size="10">
+    <!-- axes -->
+    <line x1="60" y1="210" x2="650" y2="210" stroke="#333"/>
+    <line x1="60" y1="30" x2="60" y2="210" stroke="#333"/>
+    <text x="355" y="240" text-anchor="middle" font-size="10">access latency (CPU cycles)</text>
+    <text x="20" y="120" text-anchor="middle" font-size="10" transform="rotate(-90,20,120)">samples</text>
+    <!-- x ticks -->
+    <g fill="#555" font-size="9">
+      <text x="60"  y="224" text-anchor="middle">0</text>
+      <text x="203" y="224" text-anchor="middle">100</text>
+      <text x="346" y="224" text-anchor="middle">200</text>
+      <text x="489" y="224" text-anchor="middle">300</text>
+      <text x="632" y="224" text-anchor="middle">400</text>
+    </g>
+    <!-- scale: x = 60 + cyc*1.43 ; y count: 2000 -> 180px (210-30). h=count*0.09 -->
+    <!-- HIT bar at 5 cyc, 2000 samples -->
+    <rect x="63" y="30" width="10" height="180" fill="#1D9E75"/>
+    <text x="78" y="44" font-size="9" fill="#0F6E56">HIT: 5 cyc (×2000)</text>
+    <!-- MISS cluster -->
+    <rect x="272" y="167" width="12" height="43" fill="#534AB7"/><!--150:480-->
+    <rect x="286" y="117" width="12" height="93" fill="#534AB7"/><!--175:1032-->
+    <rect x="300" y="183" width="12" height="27" fill="#534AB7"/><!--200:305-->
+    <rect x="531" y="203" width="12" height="7"  fill="#534AB7"/><!--325:77-->
+    <text x="300" y="108" font-size="9" fill="#3C3489">MISS: DRAM ≈ 187 cyc</text>
+    <!-- threshold -->
+    <line x1="197" y1="30" x2="197" y2="210" stroke="#993C1D" stroke-dasharray="4 3"/>
+    <text x="200" y="40" font-size="9" fill="#993C1D">threshold ≈ 96 cyc</text>
+    </g>
+  </svg>
+  </div>
+  <figcaption><span class="cap-num">Figure 4.</span> Measured access-latency distribution (real data
+  from <code>phase1_hitmiss.c</code>). Cached accesses are a sharp spike at exactly 5 cycles; uncached
+  accesses cluster around 150–210 cycles (DRAM), with a tail to ~350 (extra TLB-miss cost). The
+  ~37× gap makes a single threshold (dashed) separate them almost perfectly.</figcaption>
+</figure>
+
+<div class="key">
+<b>Result.</b> Cache hits cost a constant <b>5 cycles</b>; misses a median of <b>187 cycles</b>. This
+~37× separation is cleaner than on typical x86 laptops and means subsequent measurements have very
+low error rates. The eviction-by-thrashing method evicted the target reliably (~98 %).
+</div>
+
+<h3>4.2 Reading a byte out of the cache</h3>
+<p>Next we turned "I can detect one cached line" into "I can read a byte." Eight cache lines are used
+as eight bit-slots; to encode a byte, the lines for its 1-bits are accessed; to decode, all eight are
+timed (fast = 1, slow = 0). Over 5000 random bytes this readout achieved <b>99.65 % bit accuracy</b>.
+This is exactly the readout the AES attack later uses — "which table line is hot."</p>
+</section>
+
+<!-- ================= 5. COVERT ================= -->
+<section id="covert">
+<h2>5. Phase 1: a two-process covert channel</h2>
+
+<p>A <b>covert channel</b> is a way for two programs to communicate using a mechanism that was never
+designed to carry information — here, the timing of the shared cache — thereby bypassing the isolation
+the operating system believes it is enforcing. Normally programs that want to talk use an official
+channel the OS can see and control (a file, pipe, socket, or shared buffer). A covert channel instead
+hides the message in a hardware side effect the OS does not treat as communication. Demonstrating one
+is the Stage 1 milestone, and the sections below explain how it works from first principles before
+giving the results.</p>
+
+<h3>5.1 The one idea it is built on</h3>
+<p>Everything rests on a single measurable fact: <b>you can tell whether a piece of memory was
+recently used, purely by timing how long it takes you to read it.</b> If some program used that memory,
+it is now in the fast cache, so your read is fast; if nobody used it, your read is slow. The analogy is
+a chair: if someone just sat in it, it is warm; you do not need to see them sit — you touch the chair,
+feel warmth, and know. A cache line is that chair: <i>warm</i> = cached = fast (5 cycles on this
+board), <i>cold</i> = uncached = slow (~187 cycles). By timing your own read you learn whether
+<i>someone else</i> touched that location — one bit of information — without ever seeing their data.</p>
+
+<h3>5.2 Sending one bit</h3>
+<p>Fix one cache line (a "mailbox") known to both sides. The sender transmits a <code>1</code> by
+<i>reading</i> the mailbox (making it warm) and a <code>0</code> by doing nothing (leaving it cold).
+The receiver reads the mailbox and times it: fast&nbsp;→&nbsp;<code>1</code>, slow&nbsp;→&nbsp;<code>0</code>.
+No data is ever handed over — the sender merely touches, or does not touch, a location, and the receiver
+merely feels whether the chair is warm. One required detail: before each bit the receiver must reset the
+mailbox to <b>cold</b>, otherwise leftover warmth looks like a <code>1</code>. On this RISC-V core there
+is no flush instruction, so "reset to cold" is done by <code>thrash()</code> — reading a 4&nbsp;MB buffer
+that displaces everything from the cache.</p>
+
+<h3>5.3 Sending a byte</h3>
+<p>One mailbox carries one bit, so a byte uses <b>eight</b> cache lines, spaced far enough apart to fall
+in different cache sets so they do not disturb one another. The sender touches only the lines whose bit
+is&nbsp;<code>1</code>; the receiver times all eight and reads off the pattern. Figure&nbsp;5 shows the
+byte <code>'A'</code> = <code>0100&nbsp;0001</code> being sent this way.</p>
+
+<figure>
+  <div class="fig-box">
+  <svg viewBox="0 0 680 250" xmlns="http://www.w3.org/2000/svg">
+    <g font-family="Segoe UI,Arial" font-size="11">
+    <text x="20" y="22" font-weight="600" fill="#3C3489">Secret byte 'A' = 0100 0001 — only bit 0 and bit 6 are 1</text>
+    <text x="20" y="52" font-size="9" fill="#555">slot</text>
+    <text x="20" y="150" font-size="9" fill="#555">bit</text>
+    <!-- 8 slots left=slot0 ; warm: 0 and 6 -->
+    <!-- slot0 warm -->
+    <rect x="58" y="40" width="68" height="120" rx="5" fill="#d9f0e7" stroke="#1D9E75" stroke-width="2"/>
+    <text x="92" y="36" text-anchor="middle" font-size="9" fill="#555">0</text>
+    <text x="92" y="70" text-anchor="middle" font-size="11" fill="#0F6E56" font-weight="600">WARM</text>
+    <text x="92" y="86" text-anchor="middle" font-size="9" fill="#0F6E56">touched</text>
+    <text x="92" y="120" text-anchor="middle" font-size="9" fill="#0F6E56">fast read</text>
+    <text x="92" y="150" text-anchor="middle" font-size="12" fill="#0F6E56" font-weight="600">1</text>
+    <!-- cold slots 1..5 -->
+    <g>
+      <rect x="130" y="40" width="68" height="120" rx="5" fill="#f1efe8" stroke="#aaa"/>
+      <text x="164" y="36" text-anchor="middle" font-size="9" fill="#555">1</text>
+      <text x="164" y="78" text-anchor="middle" font-size="10" fill="#888">cold</text>
+      <text x="164" y="120" text-anchor="middle" font-size="9" fill="#888">slow</text>
+      <text x="164" y="150" text-anchor="middle" font-size="12" fill="#888">0</text>
+      <rect x="202" y="40" width="68" height="120" rx="5" fill="#f1efe8" stroke="#aaa"/>
+      <text x="236" y="36" text-anchor="middle" font-size="9" fill="#555">2</text>
+      <text x="236" y="78" text-anchor="middle" font-size="10" fill="#888">cold</text>
+      <text x="236" y="120" text-anchor="middle" font-size="9" fill="#888">slow</text>
+      <text x="236" y="150" text-anchor="middle" font-size="12" fill="#888">0</text>
+      <rect x="274" y="40" width="68" height="120" rx="5" fill="#f1efe8" stroke="#aaa"/>
+      <text x="308" y="36" text-anchor="middle" font-size="9" fill="#555">3</text>
+      <text x="308" y="78" text-anchor="middle" font-size="10" fill="#888">cold</text>
+      <text x="308" y="120" text-anchor="middle" font-size="9" fill="#888">slow</text>
+      <text x="308" y="150" text-anchor="middle" font-size="12" fill="#888">0</text>
+      <rect x="346" y="40" width="68" height="120" rx="5" fill="#f1efe8" stroke="#aaa"/>
+      <text x="380" y="36" text-anchor="middle" font-size="9" fill="#555">4</text>
+      <text x="380" y="78" text-anchor="middle" font-size="10" fill="#888">cold</text>
+      <text x="380" y="120" text-anchor="middle" font-size="9" fill="#888">slow</text>
+      <text x="380" y="150" text-anchor="middle" font-size="12" fill="#888">0</text>
+      <rect x="418" y="40" width="68" height="120" rx="5" fill="#f1efe8" stroke="#aaa"/>
+      <text x="452" y="36" text-anchor="middle" font-size="9" fill="#555">5</text>
+      <text x="452" y="78" text-anchor="middle" font-size="10" fill="#888">cold</text>
+      <text x="452" y="120" text-anchor="middle" font-size="9" fill="#888">slow</text>
+      <text x="452" y="150" text-anchor="middle" font-size="12" fill="#888">0</text>
+    </g>
+    <!-- slot6 warm -->
+    <rect x="490" y="40" width="68" height="120" rx="5" fill="#d9f0e7" stroke="#1D9E75" stroke-width="2"/>
+    <text x="524" y="36" text-anchor="middle" font-size="9" fill="#555">6</text>
+    <text x="524" y="70" text-anchor="middle" font-size="11" fill="#0F6E56" font-weight="600">WARM</text>
+    <text x="524" y="86" text-anchor="middle" font-size="9" fill="#0F6E56">touched</text>
+    <text x="524" y="120" text-anchor="middle" font-size="9" fill="#0F6E56">fast read</text>
+    <text x="524" y="150" text-anchor="middle" font-size="12" fill="#0F6E56" font-weight="600">1</text>
+    <!-- slot7 cold -->
+    <rect x="562" y="40" width="68" height="120" rx="5" fill="#f1efe8" stroke="#aaa"/>
+    <text x="596" y="36" text-anchor="middle" font-size="9" fill="#555">7</text>
+    <text x="596" y="78" text-anchor="middle" font-size="10" fill="#888">cold</text>
+    <text x="596" y="120" text-anchor="middle" font-size="9" fill="#888">slow</text>
+    <text x="596" y="150" text-anchor="middle" font-size="12" fill="#888">0</text>
+
+    <text x="20" y="190" font-size="10" fill="#333">Sender touched only the warm slots. Receiver times all eight → fast=1, slow=0 →</text>
+    <text x="20" y="208" font-size="10" fill="#333">reads back 0&nbsp;1&nbsp;0&nbsp;0&nbsp;0&nbsp;0&nbsp;0&nbsp;1 (slot7→slot0) = 'A'. The letter was never sent — the</text>
+    <text x="20" y="226" font-size="10" fill="#333">pattern of warmth <i>is</i> the message.</text>
+    </g>
+  </svg>
+  </div>
+  <figcaption><span class="cap-num">Figure 5.</span> Reading a byte out of the cache. Eight cache lines
+  act as eight bit-slots; the sender warms the lines for the 1-bits, and the receiver reconstructs the
+  byte by timing each line. This is also the exact readout the AES attack uses — "which table line is
+  hot."</figcaption>
+</figure>
+
+<h3>5.4 From one program to two: why synchronisation is needed</h3>
+<p>In the single-process readout (Section 4.2) sender and receiver were two functions, so ordering was
+automatic. The real covert channel uses two <i>separate</i> processes created with <code>fork()</code>
+(child = sender, parent = receiver), both pinned to the <b>same core</b> so they share one L1 cache, and
+sharing one memory page via <code>mmap</code>. A single core runs only one process at a time, so they
+must alternate — and the order is critical. The receiver must, in this exact sequence: (1)&nbsp;reset the
+eight slots to cold, (2)&nbsp;wait while the sender warms the 1-bit slots, (3)&nbsp;time the slots to
+decode the byte. If the sender acts before the reset, or the receiver reads before the sender has
+written, the byte is corrupted. The two processes therefore need a way to signal "your turn".</p>
+
+<h3>5.5 What <code>seq</code> is</h3>
+<p><code>seq</code> is a single 64-bit counter living in the shared page — one number both processes can
+read and write, like a value written on a whiteboard both are watching. It is declared
+<code>volatile</code> so each process always re-reads it from memory rather than caching a stale copy. It
+is used as a traffic light: the receiver writes an odd value to mean "sender, go", the sender writes the
+next even value to mean "done", and each side spins in a wait-loop until it sees the value it expects
+(yielding the CPU to the other with <code>sched_yield()</code> meanwhile). The byte index <i>i</i> is
+baked into the values (<code>2i+1</code> for "go", <code>2i+2</code> for "done") so every byte has unique
+turn tokens and a stale value from a previous byte cannot be mistaken for the current one, producing the
+sequence 0&nbsp;→&nbsp;1&nbsp;→&nbsp;2&nbsp;→&nbsp;3&nbsp;→&nbsp;… .</p>
+
+<p>Crucially, <code>seq</code> only ever contains turn counters — never the message. One could watch
+<code>seq</code> throughout and learn nothing about the secret byte, only that "it is now byte&nbsp;37".
+The data rides entirely on cache warmth (which slots the sender touched); <code>seq</code> solves only
+the <i>timing</i> problem. This is why we classify the data path as the cache side channel and
+<code>seq</code> as mere synchronisation — a distinction that matters for the threat model, since the
+real victim (an innocent AES encryption) never cooperates by writing such signals, yet still warms cache
+lines as an unavoidable side effect.</p>
+
+<h3>5.6 Results</h3>
+<table>
+<tr><th>Metric</th><th>Single process (readout)</th><th>Two processes (covert channel)</th></tr>
+<tr><td>Bit accuracy</td><td>99.65 %</td><td>98.98 %</td></tr>
+<tr><td>Byte accuracy</td><td>97.28 %</td><td>92.15 %</td></tr>
+<tr><td>Throughput</td><td>—</td><td>228 bit/s</td></tr>
+<tr><td>Message size</td><td>5000 bytes</td><td>2000 bytes</td></tr>
+</table>
+
+<p>The slightly lower accuracy across processes reflects real scheduler jitter between two programs
+sharing one core. The modest throughput is dominated by the 4 MB eviction performed per byte and the
+scheduler hand-off; replacing the thrash with a targeted eviction set (Section 6.3) removes that
+bottleneck. The essential point stands: <b>information crosses a process boundary through the cache
+alone.</b></p>
+
+<div class="warn">
+<b>Covert channel vs side channel.</b> In a <i>covert</i> channel both parties cooperate — both run our
+code on purpose (the sender and receiver here). In a <i>side</i> channel the victim is innocent: it just
+does its job (e.g. AES) and leaks by accident, while the attacker only observes. We build the covert
+channel first at each stage because if a bit cannot be transmitted even when both sides cooperate, there
+is no hope of extracting one from an uncooperative victim. The covert channel is the proof-of-concept and
+measuring stick; the side channel (Section 6) is the real attack.
+</div>
+
+<p class="small"><b>Honest caveat for the final report:</b> the turn-taking counter lives in shared
+memory, so this specific demonstration uses shared memory for synchronisation. The <i>data</i>,
+however, is carried by cache timing. Stage 3 removes shared memory entirely, making the channel pure
+hardware contention (and forcing even synchronisation through the cache).</p>
+</section>
+
+<!-- ================= 6. AES ================= -->
+<section class="page-break" id="aes">
+<h2>6. Phase 2: attacking AES round 1</h2>
+
+<h3>6.1 A verified victim</h3>
+<p>We implemented table-based AES-128 exactly as optimised C libraries do (four 1 KB
+<code>Te</code> tables built from the S-box). Before attacking it we verified correctness against the
+official FIPS-197 test vector — encrypting the standard plaintext under the standard key reproduced
+the standard ciphertext <code>69c4e0d8…70b4c55a</code> exactly. This matters: the attack's "ground
+truth" is only trustworthy if the victim is a real, correct AES.</p>
+
+<h3>6.2 The attack and its result</h3>
+<p>To recover the top nibble of key byte 0 we watch one line of <code>Te0</code>. For each candidate
+top-nibble value <i>n</i> (0–15) we run many encryptions with plaintext byte 0's top nibble set to
+<i>n</i> and all other plaintext bytes random (which averages the later rounds into uniform noise).
+Before each encryption we evict the monitored line; afterwards we time it. The value of <i>n</i> for
+which the line is <i>always</i> hit identifies the key nibble.</p>
+
+<figure>
+  <div class="fig-box">
+  <!-- Fig 5: AES recovery bar chart, real data, zoomed y 0.84-1.0 -->
+  <svg viewBox="0 0 680 280" xmlns="http://www.w3.org/2000/svg">
+    <g font-family="Segoe UI,Arial" font-size="10">
+    <line x1="60" y1="230" x2="650" y2="230" stroke="#333"/>
+    <line x1="60" y1="20" x2="60" y2="230" stroke="#333"/>
+    <text x="355" y="262" text-anchor="middle">plaintext byte-0 top nibble n (hex)</text>
+    <text x="18" y="125" text-anchor="middle" transform="rotate(-90,18,125)">hit rate</text>
+    <!-- y ticks 0.84..1.0 mapped 230..20 (range .16 -> 210px) -->
+    <g fill="#555" font-size="9">
+      <text x="54" y="233" text-anchor="end">0.84</text>
+      <text x="54" y="167" text-anchor="end">0.89</text>
+      <text x="54" y="102" text-anchor="end">0.94</text>
+      <text x="54" y="36"  text-anchor="end">1.00</text>
+    </g>
+    <line x1="60" y1="167" x2="650" y2="167" stroke="#ddd"/>
+    <line x1="60" y1="102" x2="650" y2="102" stroke="#ddd"/>
+    <!-- bars: rates per nibble; x start 70 step 36 width 26 -->
+    <!-- helper y = 230 - (rate-0.84)/0.16*210 -->
+    <!-- rates:0.872 .873 .871 .880 .873 .869 .873 .868 .966 .880 .862 .875 .866 .870 .871 .875 -->
+    <g fill="#8a84d6">
+      <rect x="70"  y="188" width="26" height="42"/>
+      <rect x="106" y="187" width="26" height="43"/>
+      <rect x="142" y="189" width="26" height="41"/>
+      <rect x="178" y="177" width="26" height="53"/>
+      <rect x="214" y="187" width="26" height="43"/>
+      <rect x="250" y="192" width="26" height="38"/>
+      <rect x="286" y="187" width="26" height="43"/>
+      <rect x="322" y="193" width="26" height="37"/>
+    </g>
+    <rect x="358" y="65" width="26" height="165" fill="#993C1D"/><!--n=8 spike 0.966-->
+    <g fill="#8a84d6">
+      <rect x="394" y="177" width="26" height="53"/>
+      <rect x="430" y="200" width="26" height="30"/>
+      <rect x="466" y="183" width="26" height="47"/>
+      <rect x="502" y="195" width="26" height="35"/>
+      <rect x="538" y="190" width="26" height="40"/>
+      <rect x="574" y="189" width="26" height="41"/>
+      <rect x="610" y="183" width="26" height="47"/>
+    </g>
+    <text x="371" y="58" text-anchor="middle" font-size="10" fill="#993C1D" font-weight="600">0.966 ← key nibble = 8</text>
+    <!-- x labels -->
+    <g fill="#555" font-size="9" text-anchor="middle">
+      <text x="83" y="243">0</text><text x="119" y="243">1</text><text x="155" y="243">2</text>
+      <text x="191" y="243">3</text><text x="227" y="243">4</text><text x="263" y="243">5</text>
+      <text x="299" y="243">6</text><text x="335" y="243">7</text><text x="371" y="243">8</text>
+      <text x="407" y="243">9</text><text x="443" y="243">A</text><text x="479" y="243">B</text>
+      <text x="515" y="243">C</text><text x="551" y="243">D</text><text x="587" y="243">E</text>
+      <text x="623" y="243">F</text>
+    </g>
+    </g>
+  </svg>
+  </div>
+  <figcaption><span class="cap-num">Figure 6.</span> Key-nibble recovery (real data from
+  <code>phase2_fast.c</code>, y-axis zoomed to 0.84–1.00). Fifteen nibbles sit at the ~0.87 baseline;
+  the nibble matching the secret key stands out at 0.966 because byte 0's round-1 access <i>guarantees</i>
+  a hit there. The recovered nibble matched the (randomly chosen) secret key — attack successful.</figcaption>
+</figure>
+
+<div class="key">
+<b>Result.</b> The attack recovered secret AES key material from cache-access timing alone, on RISC-V.
+The signal is only ~10 % above baseline, yet statistically unambiguous thanks to the clean timer and
+thousands of samples. This is a genuine first-round AES T-table attack — the project's first stated
+objective.
+</div>
+
+<h3>6.3 Eviction sets: a ~300× speed-up</h3>
+<p>The first working attack evicted the cache by reading 3 MB before every encryption, which
+dominated the run time (minutes). We replaced it with an <b>L1 eviction set</b>: because addresses
+4096 bytes apart share an L1 set, touching ~16 such addresses evicts exactly the target line in well
+under a microsecond. Since this evicts only L1 (not the physically-indexed L2), we calibrate the
+three latency levels and place the hit/miss threshold <i>between L1 and L2</i>, so a "hit" now means
+specifically "the victim pulled this line into L1 during encryption."</p>
+
+<table>
+<tr><th>Version</th><th>Eviction method</th><th>Throughput</th><th>Signal (spike vs baseline)</th></tr>
+<tr><td><code>phase2_leak.c</code></td><td>3 MB thrash (full)</td><td>~330 enc/s</td><td>1.000 vs 0.90 (strong)</td></tr>
+<tr><td><code>phase2_fast.c</code></td><td>L1 eviction set (~16 lines)</td><td><b>169,000 enc/s</b></td><td>0.966 vs 0.87 (clear)</td></tr>
+</table>
+
+<p>The eviction set is ~300× faster and slightly noisier — a deliberate trade-off (L1-residency
+detection versus full-DRAM eviction). It is also the exact primitive Stage 2 and Stage 3 require, so
+building it now pays forward.</p>
+
+<h3>6.4 Recovering all 16 key bytes</h3>
+<p>Recovering one nibble generalises directly to the whole key. In round 1 each key byte is looked up
+in a specific table, determined by its position: byte <i>j</i> indexes table <code>Te[j&nbsp;mod&nbsp;4]</code>
+at index <code>p[j]&nbsp;XOR&nbsp;k[j]</code>. So the attack on byte <i>j</i> is identical to Section&nbsp;6.2
+but varying plaintext byte <i>j</i> and watching a line of <code>Te[j&nbsp;mod&nbsp;4]</code>.</p>
+
+<table>
+<tr><th>Key bytes</th><th>Table indexed in round 1</th></tr>
+<tr><td>0, 4, 8, 12</td><td><code>Te0</code></td></tr>
+<tr><td>1, 5, 9, 13</td><td><code>Te1</code></td></tr>
+<tr><td>2, 6, 10, 14</td><td><code>Te2</code></td></tr>
+<tr><td>3, 7, 11, 15</td><td><code>Te3</code></td></tr>
+</table>
+
+<div class="key">
+<b>Result (single process).</b> Looping the attack over all 16 bytes recovered the top nibble of
+<b>16 / 16 key bytes correctly in 4.81&nbsp;seconds</b> (recovered <code>093309D0FBEBD5D4</code>,
+matching the random secret key exactly). This reduces the 128-bit key to a 2<sup>64</sup> brute-force —
+the classic, complete first-round T-table result — produced here on RISC-V.
+</div>
+
+<h3>6.5 Two processes sharing the tables (the real Stage 1 threat model)</h3>
+<p>In Sections 6.2–6.4 the attacker and victim were the same program, which is a simplification. The
+genuine Stage 1 threat model has a separate <b>victim</b> process that holds a secret key the attacker
+can never read, and a separate <b>attacker</b> process that recovers it by spying on shared hardware.
+We implement this by placing the <code>Te</code> tables in a shared memory region (modelling a shared
+crypto library, whose read-only tables are shared between processes) and forking: the child becomes the
+victim, the parent the attacker, both pinned to the same core so they share one L1.</p>
+
+<figure>
+  <div class="fig-box">
+  <svg viewBox="0 0 680 250" xmlns="http://www.w3.org/2000/svg">
+    <g font-family="Segoe UI,Arial" font-size="11">
+    <text x="340" y="22" text-anchor="middle" font-weight="600" fill="#3C3489">Core 1 (shared L1) — two processes time-sharing</text>
+    <!-- attacker -->
+    <rect x="30" y="40" width="200" height="120" rx="6" fill="#fde9e2" stroke="#993C1D"/>
+    <text x="130" y="60" text-anchor="middle" font-weight="600" fill="#993C1D">ATTACKER (parent)</text>
+    <text x="130" y="82" text-anchor="middle" font-size="10" fill="#993C1D">1. choose plaintext</text>
+    <text x="130" y="100" text-anchor="middle" font-size="10" fill="#993C1D">2. evict watched line</text>
+    <text x="130" y="118" text-anchor="middle" font-size="10" fill="#993C1D">3. ask victim to encrypt</text>
+    <text x="130" y="136" text-anchor="middle" font-size="10" fill="#993C1D">4. time the line → hit/miss</text>
+    <!-- victim -->
+    <rect x="450" y="40" width="200" height="120" rx="6" fill="#e6f1fb" stroke="#185FA5"/>
+    <text x="550" y="60" text-anchor="middle" font-weight="600" fill="#0C447C">VICTIM (child)</text>
+    <text x="550" y="82" text-anchor="middle" font-size="10" fill="#0C447C">holds SECRET key</text>
+    <text x="550" y="100" text-anchor="middle" font-size="10" fill="#0C447C">encrypts chosen plaintext</text>
+    <text x="550" y="118" text-anchor="middle" font-size="10" fill="#0C447C">touches shared tables</text>
+    <text x="550" y="136" text-anchor="middle" font-size="10" fill="#0C447C">(key never leaves here)</text>
+    <!-- shared tables -->
+    <rect x="240" y="185" width="200" height="46" rx="6" fill="#d9f0e7" stroke="#1D9E75"/>
+    <text x="340" y="205" text-anchor="middle" font-weight="600" fill="#0F6E56">shared Te tables</text>
+    <text x="340" y="221" text-anchor="middle" font-size="9" fill="#0F6E56">same physical cache lines</text>
+    <!-- arrows -->
+    <line x1="150" y1="160" x2="300" y2="185" stroke="#993C1D" stroke-width="1.3" marker-end="url(#a2)"/>
+    <line x1="530" y1="160" x2="390" y2="185" stroke="#185FA5" stroke-width="1.3" marker-end="url(#a2)"/>
+    <defs><marker id="a2" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#777"/></marker></defs>
+    <text x="210" y="178" font-size="9" fill="#993C1D">evict / time</text>
+    <text x="430" y="178" font-size="9" fill="#185FA5">reads (warms)</text>
+    </g>
+  </svg>
+  </div>
+  <figcaption><span class="cap-num">Figure 7.</span> The two-process Stage 1 attack. The victim holds
+  the key and encrypts in its own address space; the attacker only evicts and times lines of the
+  <i>shared</i> tables. The secret never leaves the victim — it leaks through the cache.</figcaption>
+</figure>
+
+<p><b>A necessary change of detection method.</b> Crossing a process boundary means every measurement
+now straddles a context switch, during which the kernel's scheduler code pollutes the L1 cache. That
+makes the fast L1-residency test (Section 6.3) unreliable: an accessed line can be pushed out of L1 by
+the switch itself before the attacker reads it. We therefore revert to <b>full eviction</b> (thrash)
+and place the threshold <i>between L2 and DRAM</i> (≈ 107 cycles). Now a line the victim accessed
+survives in the larger L2 (≈ 28 cycles) even after L1 pollution, while a non-accessed line sits in DRAM
+(≈ 187 cycles) — a robust distinction immune to the context-switch noise.</p>
+
+<div class="key">
+<b>Result (two processes).</b> The attacker recovered <b>16 / 16 key-byte nibbles across the process
+boundary</b> (64 key bits) in 58 seconds, with the victim's key confined to the victim's memory
+throughout. This is the complete first-round attack under the real Stage 1 threat model, on RISC-V.
+</div>
+
+<p><b>Getting to 16/16 — an instructive detour.</b> A first cross-process implementation used full
+eviction (the 2.5 MB thrash) with the robust L2-vs-DRAM threshold. It was correct in principle but
+reached only 13/16, and raising the sample count barely helped — because each sample was so expensive
+(~21 ms, Section 6.6) that enough samples to beat the context-switch noise were simply unaffordable
+(the whole run already took ~22 minutes). The fix was to switch back to the <i>fast L1 eviction set</i>
+(Section 6.3): although a single measurement is slightly noisier, each one is ~1000× cheaper, so we can
+take 8000 samples per nibble instead of a few hundred, and sheer sample count drowns the noise. Watching
+a middle table line (line 8) rather than line 0 further helped, since the kernel's context-switch code
+pollutes the lowest cache sets most. The lesson is general: for a noisy channel, a cheap-but-noisy probe
+that permits millions of samples beats an expensive-but-clean probe that permits only thousands.</p>
+
+<h3>6.6 The cost of naïve eviction — a measured result</h3>
+<p>The two-process run took <b>1342 seconds (~22 minutes)</b>, about 21&nbsp;ms per sample, almost
+entirely spent in the 2.5&nbsp;MB thrash that evicts the cache before each encryption. This is not an
+implementation wart but a direct consequence of the microarchitecture: the U54 is in-order with a
+<b>blocking cache</b>, so it cannot overlap outstanding misses (no memory-level parallelism). The
+~40,000 line-misses of one thrash therefore serialise, each stalling the pipeline for a full DRAM
+latency. The number quantifies, concretely, why a surgical eviction set — touching only the few dozen
+lines that map to the target's set, instead of the whole cache — is essential. For the same-core
+cross-process attack the L1 eviction set already provides this (Section 6.5); for the cross-core attack
+(Stage 2) the equivalent L2 eviction set additionally requires physical-address information.</p>
+</section>
+
+<!-- ================= 7. RESULTS ================= -->
+<section class="page-break" id="results">
+<h2>7. Consolidated results</h2>
+
+<p>This section gathers every quantitative result in one place. All figures were measured on the
+physical BeagleV Fire; cycle counts come from the user-space <code>rdcycle</code> counter and wall-clock
+times from <code>CLOCK_MONOTONIC</code>.</p>
+
+<h3>7.1 Measured microarchitecture (Phase 0)</h3>
+<table>
+<tr><th>Quantity</th><th>Value</th></tr>
+<tr><td>Application cores</td><td>4 × SiFive U54 (RV64GC, in-order, single-issue)</td></tr>
+<tr><td>L1 instruction / data cache</td><td>32 KB each · 8-way · 64 B line · 64 sets · private per core</td></tr>
+<tr><td>L2 cache</td><td>2 MB · 32-way · 64 B line · 1024 sets · shared by all 4 cores</td></tr>
+<tr><td>Access latency — L1 hit</td><td>5 cycles (constant, zero variance over 2000 samples)</td></tr>
+<tr><td>Access latency — L2 hit</td><td>28 cycles</td></tr>
+<tr><td>Access latency — DRAM (miss)</td><td>≈ 187 cycles (median; tail to ~350 on TLB miss)</td></tr>
+<tr><td>User-space cycle counter</td><td><code>rdcycle</code> available, 1-cycle resolution</td></tr>
+</table>
+
+<h3>7.2 Channel and attack results</h3>
+<table>
+<tr><th>Experiment</th><th>Key metric</th><th>Result</th></tr>
+<tr><td>Cache hit/miss discrimination</td><td>latency separation</td><td>5 vs 187 cyc (~37×), threshold ≈ 96</td></tr>
+<tr><td>Cache readout, 1 process (8 lines = 8 bits)</td><td>bit accuracy</td><td>99.65 % over 5000 bytes</td></tr>
+<tr><td>Covert channel, 2 processes, same core</td><td>bit / byte accuracy</td><td>98.98 % / 92.15 %; 228 bit/s</td></tr>
+<tr><td>AES-128 victim correctness</td><td>FIPS-197 vector</td><td>exact match (self-test passed)</td></tr>
+<tr><td>AES round-1 recovery, 1 key byte (full eviction)</td><td>spike vs baseline</td><td>1.000 vs 0.90; correct</td></tr>
+<tr><td>AES round-1 recovery, 1 key byte (L1 eviction set)</td><td>throughput</td><td>169,000 enc/s; 0.966 vs 0.87; correct</td></tr>
+<tr><td><b>AES round-1 recovery, all 16 bytes, 1 process</b></td><td>nibbles recovered</td><td><b>16 / 16</b> in 4.81 s (128→64-bit key)</td></tr>
+<tr><td><b>AES recovery across 2 processes (Stage 1)</b></td><td>nibbles recovered</td><td><b>16 / 16</b> (64 key bits) in 58 s; key stayed in victim</td></tr>
+<tr><td>Full-eviction vs eviction-set (cross-process)</td><td>result / time</td><td>13/16 in ~22 min → 16/16 in 58 s</td></tr>
+</table>
+
+<p>Two numbers carry the headline findings. The <b>16/16</b> single-process recovery shows the complete
+first-round attack works on RISC-V; the <b>16/16</b> cross-process recovery shows it survives a real
+process boundary, which is the Stage 1 security claim. The remaining metrics characterise the channel
+quality (accuracy, latency ladder) and the eviction-strategy trade-off that the cross-process run made
+concrete.</p>
+</section>
+
+<!-- ================= 8. DISCUSSION ================= -->
+<section class="page-break" id="disc">
+<h2>8. Discussion and analysis</h2>
+
+<h3>8.1 Signal quality on an in-order core</h3>
+<p>The U54 is in-order and single-issue, which initially sounds like a disadvantage for an attacker
+(no speculation to exploit). In practice it <i>helps</i> cache attacks: timing is extremely
+predictable (cache hits were a constant 5 cycles with zero variance across 2000 samples), so the
+hit/miss decision is nearly noise-free. The flip side is that transient-execution attacks
+(Spectre/Meltdown) do not apply here — correctly scoping the project to cache attacks.</p>
+
+<h3>8.2 A methodological pitfall worth documenting</h3>
+<div class="warn">
+<b>The compiler can delete your victim.</b> In an early version of the attack the encryption's output
+was unused, so <code>gcc -O2</code> removed the entire computation as dead code. The result was a flat
+~7 % signal with no spike and a wrong key — a silent failure that looked like a broken attack rather
+than a compiler artefact. The fix is to consume the ciphertext into a <code>volatile</code> sink so
+the table accesses cannot be optimised away. This is a general lesson for side-channel engineering and
+cost real debugging time.
+</div>
+
+<h3>8.3 Recovery resolution and what "round-1" yields</h3>
+<p>The attack recovers the <b>top nibble</b> (4 bits) of each key byte, because the cache line reveals
+the top 4 bits of the table index. With 16 bytes that is 64 of the 128 key bits, reducing the key to a
+2<sup>64</sup> brute-force. The remaining bits are obtained in the full attack by also exploiting the
+second round (whose indices mix the now-known round-1 bits), or by a modest exhaustive search once
+enough structure is known; extending to the second round is part of the planned work.</p>
+
+<h3>8.4 Limitations of the current results</h3>
+<ul>
+<li>The attack recovers the top nibble (4 bits) of each key byte — 64 of 128 bits; the remaining bits
+need a second-round extension or a bounded exhaustive search.</li>
+<li>All results so far are same-core (Stage 1). Cross-core (Stage 2) and cross-container (Stage 3)
+remain, and both require an <b>L2</b> eviction set, which needs physical-address information (huge pages
+or <code>/proc/self/pagemap</code>) — the L1-only 4096-stride trick does not reach the physically
+indexed L2.</li>
+<li>The cross-process result relies on sharing the lookup tables (modelling a shared crypto library);
+a victim with private tables would require a pure contention (Prime+Probe) channel, planned for Stage 3.</li>
+</ul>
+
+<h3>8.5 Summary of what has been established</h3>
+<table>
+<tr><th>Capability</th><th>Status</th></tr>
+<tr><td>Characterise the RISC-V cache hierarchy</td><td>done (Fig 1–2); L1=5, L2=28, DRAM=187 cyc</td></tr>
+<tr><td>Distinguish cache hit vs miss by timing</td><td>done — three-level latency ladder</td></tr>
+<tr><td>Build eviction sets without a flush instruction</td><td>done — thrash + L1 eviction set</td></tr>
+<tr><td>Cross-process covert channel (same core)</td><td>done — 98.98 % accuracy</td></tr>
+<tr><td>Verified vulnerable AES victim</td><td>done — FIPS-197 pass</td></tr>
+<tr><td>Recover full round-1 key (single process)</td><td>done — 16/16 nibbles, 4.8 s</td></tr>
+<tr><td>Recover key across a process boundary</td><td>done — 16/16 nibbles, 58 s (Stage 1 threat model)</td></tr>
+</table>
+</section>
+
+<!-- ================= 8. ROADMAP ================= -->
+<section id="road">
+<h2>9. Roadmap and future work</h2>
+<ol>
+<li><b>Stage 1 — done.</b> Covert channel (98.98 %) and first-round AES recovery demonstrated both
+single-process (16/16 nibbles, 4.8 s) and across two processes sharing the tables (16/16 nibbles, 58 s)
+— the complete same-core threat model.</li>
+<li><b>Stage 2 (cross-core).</b> Build the shared-L2 eviction primitive using physical-address eviction
+sets (huge pages / <code>pagemap</code>). Then demonstrate covert channel and AES recovery between
+processes on <i>different</i> cores, which share only the L2.</li>
+<li><b>Stage 3 (containers).</b> Place attacker and victim in separate Docker containers with nothing
+shared; show the leak persists, measuring channel capacity — proving namespace isolation is not a
+hardware boundary.</li>
+<li><b>Extensions (180–200 h).</b> Design new attacks (later AES rounds, other primitives); implement
+<b>software countermeasures</b> (constant-time/bitsliced AES, cache flushing on context switch, noise
+injection) and measure how much each closes the channel; propose <b>hardware countermeasures</b>
+(cache partitioning/randomisation, disabling the user-space cycle counter) feasible on the PolarFire
+FPGA fabric.</li>
+</ol>
+</section>
+
+<!-- ================= 10. CONCLUSION ================= -->
+<section class="page-break" id="concl">
+<h2>10. Conclusion</h2>
+
+<p>This project set out to answer whether the classic cache side-channel attacks, developed and refined
+on x86 and ARM, carry over to a real RISC-V computer — and, if so, what has to change. The answer, on
+the BeagleV Fire's in-order SiFive U54 cores, is a clear yes, with a small number of
+architecture-driven adaptations.</p>
+
+<p>Concretely, we characterised the cache hierarchy from user space, establishing a clean three-level
+latency ladder (L1 = 5, L2 = 28, DRAM ≈ 187 cycles) that makes a cache hit trivially distinguishable
+from a miss. On that primitive we built a reliable cross-process <b>covert channel</b> (98.98 % bit
+accuracy) and then the real attack: a table-based AES-128 victim whose secret key we recovered through
+the cache. In a single process the attack recovers the complete first-round result — the top nibble of
+all sixteen key bytes (16/16), collapsing the 128-bit key to a 2<sup>64</sup> search. In the full
+<b>Stage 1 threat model</b>, with the key confined to a separate victim process, the attacker recovered
+all 16 of 16 nibbles across the process boundary in under a minute. The key never left the victim's
+address space; it leaked through shared hardware alone.</p>
+
+<p>Three findings have value beyond simply reproducing known results. First, the absence of a cache
+flush instruction on this core (no Zicbom extension) invalidates the textbook Flush+Reload method and
+forces an eviction-based approach throughout — a concrete porting lesson for RISC-V. Second, the
+in-order, single-issue pipeline, far from protecting the processor, makes timing measurements
+exceptionally stable (a cache hit cost exactly 5 cycles with no variance), which <i>helps</i> the
+attacker; what it does remove is the speculative machinery that Spectre and Meltdown need, correctly
+scoping the work to cache attacks. Third, that same in-order design, with its blocking cache, makes
+naïve full-cache eviction very expensive — we measured ~21 ms per sample — which quantifies precisely
+why surgical eviction sets are necessary and sets up the next stage.</p>
+
+<p>Stage 1 is therefore complete: the leak has been demonstrated end to end, from micro-architecture
+characterisation to key recovery across a process boundary, entirely on the physical device. The path
+forward is well defined. Building physical-address (huge-page) eviction sets for the shared L2 will
+both clean up Stage 1 to a fast, reliable 16/16 and unlock the cross-core (Stage 2) and cross-container
+(Stage 3) attacks, after which the project turns to countermeasures. The central thesis — that
+micro-architectural isolation on open RISC-V hardware is no stronger than on the proprietary
+architectures these attacks were born on — is, so far, firmly supported.</p>
+</section>
+
+<!-- ================= 11. REFERENCES ================= -->
+<section id="refs">
+<h2>11. References</h2>
+<ol class="small">
+<li>D. J. Bernstein. <i>Cache-timing attacks on AES.</i> Technical report, 2005.</li>
+<li>D. A. Osvik, A. Shamir, E. Tromer. <i>Cache Attacks and Countermeasures: the Case of AES.</i> CT-RSA 2006.</li>
+<li>Y. Yarom, K. Falkner. <i>FLUSH+RELOAD: a High Resolution, Low Noise, L3 Cache Side-Channel Attack.</i> USENIX Security 2014.</li>
+<li>Y. Yarom. <i>Mastik: A Micro-Architectural Side-Channel Toolkit.</i></li>
+<li>F. Liu, Y. Yarom, Q. Ge, G. Heiser, R. B. Lee. <i>Last-Level Cache Side-Channel Attacks are Practical.</i> IEEE S&amp;P 2015.</li>
+<li>National Institute of Standards and Technology. <i>FIPS-197: Advanced Encryption Standard (AES).</i> 2001.</li>
+<li>SiFive. <i>U54 Core Complex Manual.</i> Microchip. <i>PolarFire SoC Documentation.</i> BeagleBoard.org. <i>BeagleV Fire.</i></li>
+</ol>
+<p class="small" style="margin-top:20px; color:#999;">Generated as a progress report for an academic
+micro-architectural security project. All quantitative figures are measured on the physical BeagleV
+Fire board.</p>
+</section>
+
+</div>
+</body>
+</html>

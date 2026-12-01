@@ -1,0 +1,21 @@
+# compiled binaries (built on the board, not committed)
+*.o
+*.out
+phase1_hitmiss
+phase1_channel
+phase1_covert
+aes_ttable
+phase2_leak
+phase2_fast
+phase2_all16
+phase2_2proc
+rdcycle_test
+
+# captured raw outputs / scratch
+results/*.raw
+*.tmp
+*~
+
+# OS cruft
+.DS_Store
+Thumbs.db
