@@ -1,21 +1,17 @@
-/* Table-based AES-128 (the vulnerable victim). Encryption only.
+/* AES-128 block encryption using precomputed transformation tables.
+ * Educational reference implementation for microarchitectural security research.
+ * Secret-dependent memory accesses make it unsuitable for production use.
  *
- * Builds four 1 KB T-tables (Te0..Te3) exactly like classic optimized AES
- * (e.g. OpenSSL's C aes_core.c). Round 1 indexes Te0..Te3 with (plaintext^key)
- * bytes, which is the leak we attack.
- *
- * This file self-tests against the FIPS-197 test vector so we KNOW it is
- * correct before we attack it. Later the attacker shares these same Te tables.
- *
- * Build & run:
- *     gcc -O2 aes_ttable.c -o aes_ttable && ./aes_ttable
- * Expect: "SELF-TEST PASSED".
+ * Standalone known-answer test:
+ *   gcc -O2 -DSELFTEST aes_ttable.c -o aes_ttable && ./aes_ttable
+ * Passing the test checks the supplied vector, not side-channel resistance.
  */
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 
-/* AES S-box */
+/* Standard 256-entry AES substitution table. Each input byte maps to a
+ * nonlinear output byte. Used in key expansion and encryption. */
 static const uint8_t sbox[256] = {
 0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
 0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
@@ -34,18 +30,25 @@ static const uint8_t sbox[256] = {
 0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
 0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16};
 
+/* Round constants used by the AES-128 key schedule; index zero is unused. */
 static const uint8_t Rcon[11] = {0,0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36};
 
-/* The four T-tables. Global + aligned so the attacker can target their lines. */
+/* Four precomputed transformation tables, each containing 256 32-bit words
+ * (1024 bytes). These declarations do not explicitly request cache-line alignment. */
 uint32_t Te0[256], Te1[256], Te2[256], Te3[256];
-static uint32_t RK[44];          /* expanded round keys */
+static uint32_t RK[44];          /* 11 round keys, each consisting of four 32-bit words. */
 
+/* Rotate a 32-bit word right; callers use nonzero counts below 32. */
 #define ROTR32(x,n) (((x)>>(n)) | ((x)<<(32-(n))))
+/* Pack four bytes into a big-endian 32-bit word. */
 #define GETU32(p)   (((uint32_t)(p)[0]<<24)^((uint32_t)(p)[1]<<16)^((uint32_t)(p)[2]<<8)^((uint32_t)(p)[3]))
+/* Unpack a 32-bit word into four bytes in big-endian order. */
 #define PUTU32(p,v) do{(p)[0]=(uint8_t)((v)>>24);(p)[1]=(uint8_t)((v)>>16);(p)[2]=(uint8_t)((v)>>8);(p)[3]=(uint8_t)(v);}while(0)
 
+/* Multiply a byte by two in the AES finite field GF(2^8). */
 static inline uint8_t xtime(uint8_t x){ return (uint8_t)((x<<1) ^ ((x>>7)*0x1b)); }
 
+/* Precompute the transformation tables before encrypting blocks. */
 void aes_init_tables(void){
     for (int x=0; x<256; x++){
         uint8_t s  = sbox[x];
@@ -59,7 +62,8 @@ void aes_init_tables(void){
     }
 }
 
-/* AES-128 key schedule */
+/* Expand a 16-byte key into 44 words: the original key and ten derived
+ * round keys. RotWord, SubWord and Rcon are applied every fourth word. */
 void aes_set_key(const uint8_t key[16]){
     for (int i=0;i<4;i++) RK[i] = GETU32(key + 4*i);
     for (int i=4;i<44;i++){
@@ -76,13 +80,16 @@ void aes_set_key(const uint8_t key[16]){
     }
 }
 
-/* Encrypt one 16-byte block. The T-table lookups are the attackable accesses. */
+/* Encrypt one 16-byte input block into the output buffer. Initialize the
+ * tables and expand the key first. This implementation is not constant-time. */
 void aes_encrypt(const uint8_t in[16], uint8_t out[16]){
+    /* Current and next state are stored separately as four words each. */
     uint32_t s0,s1,s2,s3,t0,t1,t2,t3;
     s0 = GETU32(in   ) ^ RK[0];
     s1 = GETU32(in+ 4) ^ RK[1];
     s2 = GETU32(in+ 8) ^ RK[2];
     s3 = GETU32(in+12) ^ RK[3];
+    /* Nine full AES rounds using the precomputed transformations. */
     for (int r=1; r<10; r++){
         t0 = Te0[s0>>24] ^ Te1[(s1>>16)&0xff] ^ Te2[(s2>>8)&0xff] ^ Te3[s3&0xff] ^ RK[4*r+0];
         t1 = Te0[s1>>24] ^ Te1[(s2>>16)&0xff] ^ Te2[(s3>>8)&0xff] ^ Te3[s0&0xff] ^ RK[4*r+1];
@@ -90,7 +97,7 @@ void aes_encrypt(const uint8_t in[16], uint8_t out[16]){
         t3 = Te0[s3>>24] ^ Te1[(s0>>16)&0xff] ^ Te2[(s1>>8)&0xff] ^ Te3[s2&0xff] ^ RK[4*r+3];
         s0=t0; s1=t1; s2=t2; s3=t3;
     }
-    /* final round: S-box only */
+    /* Final round: SubBytes, ShiftRows and AddRoundKey, without MixColumns. */
     t0 = ((uint32_t)sbox[s0>>24]<<24)^((uint32_t)sbox[(s1>>16)&0xff]<<16)^((uint32_t)sbox[(s2>>8)&0xff]<<8)^sbox[s3&0xff] ^ RK[40];
     t1 = ((uint32_t)sbox[s1>>24]<<24)^((uint32_t)sbox[(s2>>16)&0xff]<<16)^((uint32_t)sbox[(s3>>8)&0xff]<<8)^sbox[s0&0xff] ^ RK[41];
     t2 = ((uint32_t)sbox[s2>>24]<<24)^((uint32_t)sbox[(s3>>16)&0xff]<<16)^((uint32_t)sbox[(s0>>8)&0xff]<<8)^sbox[s1&0xff] ^ RK[42];
@@ -98,6 +105,7 @@ void aes_encrypt(const uint8_t in[16], uint8_t out[16]){
     PUTU32(out   , t0); PUTU32(out+ 4, t1); PUTU32(out+ 8, t2); PUTU32(out+12, t3);
 }
 
+/* Include the standalone test entry point only when SELFTEST is defined. */
 #ifdef SELFTEST
 int main(void){
     aes_init_tables();
