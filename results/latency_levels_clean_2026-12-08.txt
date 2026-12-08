@@ -1,0 +1,107 @@
+# Phase 1 recalibration — latency_levels_clean.c
+# Board: BeagleV Fire (SiFive U54), idle (free: 1177 MB free / 1393 available, load 0.08)
+# Date: 2026-12-08
+# Command: gcc -O2 latency_levels_clean.c -o latency_levels_clean && taskset -c 1 ./latency_levels_clean
+
+=== Access latency by cache level (BeagleV Fire / U54), idle board ===
+
+L1         min=6  p5=6  median=6  p95=6  max=6  mean=6.0
+     0 |   0
+     1 |   0
+     2 |   0
+     3 |   0
+     4 |   0
+     5 |   0
+     6 | ########################################  5000
+     7 |   0
+     8 |   0
+     9 |   0
+    10 |   0
+    11 |   0
+    12 |   0
+    13 |   0
+    14 |   0
+    15 |   0
+    16 |   0
+    17 |   0
+    18 |   0
+    19 |   0
+
+L2         min=5  p5=27  median=33  p95=33  max=39  mean=32.3
+     0 |   0
+     3 |   4
+     6 |   0
+     9 |   14
+    12 |   0
+    15 |   0
+    18 |   0
+    21 |   0
+    24 |   0
+    27 | ####  508
+    30 |   0
+    33 | ########################################  4469
+    36 |   3
+    39 |   2
+    42 |   0
+    45 |   0
+    48 |   0
+    51 |   0
+    54 |   0
+    57 |   0
+
+DRAM+walk  min=63  p5=311  median=317  p95=495  max=533  mean=333.3
+     0 |   0
+    20 |   0
+    40 |   0
+    60 |   3
+    80 |   0
+   100 |   0
+   120 |   0
+   140 |   0
+   160 |   9
+   180 | ##  193
+   200 |   0
+   220 |   0
+   240 |   0
+   260 |   0
+   280 |   5
+   300 | ########################################  3356
+   320 | ########  753
+   340 |   31
+   360 | #  84
+   380 | ######  566
+
+DRAM pure  min=29  p5=149  median=151  p95=309  max=38853  mean=165.0
+     0 |   0
+    20 | #  128
+    40 |   0
+    60 |   0
+    80 |   0
+   100 |   0
+   120 |   12
+   140 | ########################################  4435
+   160 | #  121
+   180 |   2
+   200 |   9
+   220 |   1
+   240 |   0
+   260 |   4
+   280 |   21
+   300 |   65
+   320 | #  197
+   340 |   4
+   360 |   0
+   380 |   1
+
+Summary: L1=6  L2=33  DRAM+walk=317  DRAM pure=151 cycles
+
+# Notes:
+#  - L1 perfectly deterministic (all 5000 == 6): in-order U54.
+#  - DRAM pure (median 151) vs DRAM+walk (median 317): the ~166-cyc gap is the
+#    TLB page-table-walk cost (thrash flushes the dTLB; re-warming the target
+#    page's TLB entry via a same-page sibling line isolates pure DRAM).
+#  - DRAM pure bin at ~20-40 cyc (128 samples, 2.6%): thrash failed to evict
+#    from L2 those times -> software eviction ~97% reliable, not guaranteed.
+#  - DRAM pure max=38853 is a single context-switch outlier; it moved the mean
+#    (165) but not the median (151) -> median-based calibration justified.
+#  - Thresholds: L1|L2 ~19 cyc; L2|DRAM ~90 cyc (clean gaps, ~no overlap).
