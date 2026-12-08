@@ -50,7 +50,7 @@ the channel and measures it), then the real **side-channel** key recovery.
 | L1 I/D | 32 KB each, 8-way, 64 B line, 64 sets, **private per core** |
 | L2 | 2 MB, 32-way, 64 B line, 1024 sets, **shared by all 4 cores** |
 | Cycle counter | `rdcycle` readable from user space (1-cycle resolution) |
-| Latency ladder | **L1 = 5, L2 = 28, DRAM ≈ 187 cyc** (all measured) |
+| Latency ladder | **L1 ≈ 6, L2 ≈ 33, DRAM ≈ 151 cyc** (pure) / **≈ 317** with a TLB page-walk — recalibrated 2026-12-08, see `notes/LAB_NOTEBOOK.md` |
 
 ### RISC-V adaptations (differences from the x86 literature — themselves results)
 1. **No `clflush`** → no textbook Flush+Reload. We use **eviction-based** methods
@@ -126,6 +126,7 @@ gcc -O2 phase2_2proc.c -o phase2_2proc && ./phase2_2proc               # two pro
 | **AES round-1 recovery, all 16 bytes (1 process)** | **16/16 nibbles** in 4.8 s (128→64-bit key) |
 | **AES recovery across two processes (Stage 1)** | **16/16 nibbles** in 58 s; key stays in victim's memory |
 | Eviction strategy (cross-process) | thrash 13/16 in ~22 min → L1 eviction set 16/16 in 58 s |
+| **Latency recalibration (2026-12-08, clean)** | L1 = 6, L2 = 33, DRAM = 151 (pure) / 317 (with TLB walk); measured page-walk ≈ 166 cyc; `thrash` evicts ~97 % of the time |
 
 ### Notable methodological finding
 At `-O2`, a victim whose output is unused is **optimized away**, giving a flat ~7 %

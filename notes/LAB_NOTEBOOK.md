@@ -107,6 +107,51 @@ Next (Stage 2): L2 eviction set via huge pages / pagemap -> cross-CORE attack.
 
 ## Log
 
+### 2026-12-08 — Phase 1 recalibration (clean latency ladder + TLB finding)
+
+Re-ran the L1/L2/DRAM latency calibration on an **idle** board (`free -m`: 1177 MB
+free / 1393 available, `uptime` load 0.08) with a cleaned-up instrument
+(`src/latency_levels_clean.c`): 5000 samples/level, 2000-sample warm-up, and the
+`report()` now prints min / p5 / median / p95 / max / mean per level.
+
+Command:
+```
+gcc -O2 latency_levels_clean.c -o latency_levels_clean && taskset -c 1 ./latency_levels_clean
+```
+
+Results (median):
+- **L1   = 6 cycles** — all 5000 samples == 6, perfectly deterministic (in-order U54).
+- **L2   = 33 cycles** — p5=27, p95=33; tight, with a small 27-cyc shoulder.
+- **DRAM = 151 cycles (PURE, TLB warm)** vs **317 cycles (WITH page-table walk).**
+
+**KEY FINDING (TLB / MMU).** The earlier "DRAM" number was inflated by a TLB miss.
+`thrash()` reads ~1024 pages and flushes the dTLB, so the timed probe paid
+*DRAM + a page-table walk*. Re-warming the target page's TLB entry via a sibling
+line on the SAME page (offset +2048, far enough that the prefetcher doesn't pull
+the target line back) isolates pure DRAM. Measured **page-walk cost = 317 − 151
+≈ 166 cycles**. This reattributes the earlier "DRAM=327, memory pressure" note from
+the `phase2_2proc` calibration — that board was almost certainly just paying the
+TLB walk too, not under memory pressure (today's board is provably idle yet shows
+the same ~317).
+
+**PROBABILISTIC EVICTION, quantified.** 128/5000 ≈ **2.6 %** of pure-DRAM samples
+came back at ~29 cyc (an L2 hit) → `thrash()` failed to evict the target from L2
+in those cases. Confirms software eviction is not guaranteed (~97 % here).
+
+**MEDIAN vs MEAN, in the data.** pure-DRAM had one 38,853-cyc outlier (a context
+switch); it dragged the MEAN to 165 but left the MEDIAN at 151. Justifies
+median-based calibration.
+
+**THRESHOLDS (recalibrated).** Essentially zero overlap between levels:
+- **L1 | L2 : ~19 cycles** (same-core L1-residency detection).
+- **L2 | DRAM: ~90 cycles** — the cut the cross-core / Stage-2 attack needs, since
+  two cores share only L2. L2 p95=33, DRAM p5≈149 → a huge clean gap.
+
+Note: these refine the earlier ladder (L1=5, L2=28, DRAM≈187). The differences are
+run-to-run board state + the cleaner TLB-controlled instrument, **not** a code
+change (diffed `latency_levels.c` vs the re-typed version: functionally identical).
+Report DRAM honestly as "~151 pure, ~317 with a TLB walk".
+
 ### 2026-?? — Phase 0 start
 - [ ] Booted board, logged in via SSH (`ssh beagle@192.168.7.2`).
 - [ ] Ran recon script, pasted output below.
