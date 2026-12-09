@@ -127,7 +127,8 @@ gcc -O2 phase2_2proc.c -o phase2_2proc && ./phase2_2proc               # two pro
 | **AES recovery across two processes (Stage 1)** | **16/16 nibbles** in 58 s; key stays in victim's memory |
 | Eviction strategy (cross-process) | thrash 13/16 in ~22 min → L1 eviction set 16/16 in 58 s |
 | **Latency recalibration (2026-12-08, clean)** | L1 = 6, L2 = 33, DRAM = 151 (pure) / 317 (with TLB walk); measured page-walk ≈ 166 cyc; `thrash` evicts ~97 % of the time |
-| **Cross-core covert channel (2 proc, different cores, shared L2)** | **99.3 % bit / 94.4 % byte**, ~460 bit/s — comparable accuracy to same-core Stage 1, ~2× throughput |
+| **Cross-core covert channel (2 proc, different cores, shared L2)** | **99.3 % bit / 94.4 % byte**, ~460 bit/s (thrash) — comparable accuracy to same-core Stage 1, ~2× throughput |
+| **Cross-core covert channel — fast (L2 eviction set, huge pages)** | **~24,000 bit/s (~52×)**; bit ~99.0 % / byte ~92.6 % (speed/reliability trade-off) |
 
 ### Stage 2 — hardware characterization (measured 2026-12-09)
 
@@ -160,7 +161,7 @@ paragraph in the final report.)
 **Stage 2 (two processes, different cores, shared L2) — in progress:**
 - [x] Latency recalibration — clean L1/L2/DRAM ladder (6 / 33 / 151 cyc) + isolated the TLB page-walk
 - [x] Hardware characterization — L2 **shared** + **inclusive of L1D** (6→169), coherence ~35 cyc, **no data prefetcher**, L2 16-way/4-bank, working huge-page **L2 eviction set** (~64 lines)
-- [x] Cross-core covert channel over the shared L2 — 99.3 % bit / 94.4 % byte, ~460 bit/s (`src/xcore_covert.c`)
+- [x] Cross-core covert channel over the shared L2 — 99.3 % bit / 94.4 % byte, ~460 bit/s (`src/xcore_covert.c`); L2-eviction-set version ~24,000 bit/s (`src/xcore_covert_fast.c`)
 - [ ] Cross-core AES round-1 key recovery
 
 **Stage 3 (different cores + containers) — future:**

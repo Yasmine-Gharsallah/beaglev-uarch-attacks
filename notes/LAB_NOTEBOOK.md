@@ -130,8 +130,16 @@ throughput **~460 bit/s**.
   with ~minimal coherence cost. So the "~35 cyc coherence" is **state-dependent**:
   tiny for a read-shared line, larger for a line held dirty/exclusive elsewhere.
 - Residual ~0.7 % bit errors: thrash eviction ~97 % reliable + scheduling/coherence jitter.
-- Per-byte ~17 ms is dominated by the 4 MB thrash → NEXT: replace with the L2 eviction
-  set (like Stage 1's 300× AES speedup) for higher throughput and likely cleaner bits.
+- Per-byte ~17 ms is dominated by the 4 MB thrash.
+
+OPTIMIZED (`src/xcore_covert_fast.c`): replaced the 4 MB thrash with 8 per-slot L2
+eviction sets (EV_N=64 congruent huge-page lines each; shared region + eviction pool
+in huge pages → slots under one TLB entry, no page-walk). **Throughput 460 → ~24,000
+bit/s (~52×)**; 1000 bytes 17.4 s → 0.33 s. Accuracy slightly lower & more variable:
+bit 98.2–99.1 %, byte 86.5–92.6 % (vs thrash 99.3/94.4) — occasional eviction-set
+misses (64 lines ≈ but not exactly 100 % eviction). Speed/reliability trade-off; a
+bank-aware set or larger EV_N would recover accuracy. Note cold=149 here is clean DRAM
+(huge page = one TLB entry), not the DRAM+walk seen with thrash.
 
 ### 2026-12-09 — Stage 2 prep: hardware characterization (cross-core)
 
