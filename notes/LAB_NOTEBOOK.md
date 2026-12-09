@@ -107,6 +107,32 @@ Next (Stage 2): L2 eviction set via huge pages / pagemap -> cross-CORE attack.
 
 ## Log
 
+### 2026-12-09 — Stage 2 MILESTONE: cross-core covert channel (`src/xcore_covert.c`)
+
+First message sent between two DIFFERENT physical cores through the shared L2 only.
+Sender core 1, receiver core 0, 8 shared lines = 8 bits. Per byte: receiver thrashes
+(evicts shared L2 → all slots cold), signals sender, sender warms the 1-bit lines
+into the shared L2, receiver re-warms the slots' page TLB (sibling-line read) then
+times the 8 lines (shared-L2 hit = 1, DRAM = 0). req/ack sequences turns only; the
+message rides on cache state. Threshold auto-calibrated from known 0xFF/0x00 rounds.
+
+Calibration: **warm(shared L2)=38, cold(DRAM)=150 → threshold ~94** (clean 112-cyc gap).
+Results (3 runs, 1000 bytes): **bit 99.29 / 99.29 / 98.99 %**, **byte 94.4 / 94.4 / 92.2 %**,
+throughput **~460 bit/s**.
+
+- vs Stage 1 same-core covert (98.98 % bit / 92.15 % byte, 228 bit/s): comparable
+  accuracy, **~2× throughput** — two cores run in PARALLEL instead of ping-ponging
+  on one core.
+- Independent-bit-error check: 0.9929^8 ≈ 94.4 % = measured byte accuracy (consistent
+  with independence; does not prove it).
+- Coherence nuance: warm=38 ≈ local L2 (33), NOT the 68 from `xcore_share`. The sender
+  only READS the slot → line left in **shared** state → receiver's read served by L2
+  with ~minimal coherence cost. So the "~35 cyc coherence" is **state-dependent**:
+  tiny for a read-shared line, larger for a line held dirty/exclusive elsewhere.
+- Residual ~0.7 % bit errors: thrash eviction ~97 % reliable + scheduling/coherence jitter.
+- Per-byte ~17 ms is dominated by the 4 MB thrash → NEXT: replace with the L2 eviction
+  set (like Stage 1's 300× AES speedup) for higher throughput and likely cleaner bits.
+
 ### 2026-12-09 — Stage 2 prep: hardware characterization (cross-core)
 
 Characterized the machine we're about to attack across cores. Four small programs
