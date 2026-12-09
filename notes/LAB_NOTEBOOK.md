@@ -107,7 +107,7 @@ Next (Stage 2): L2 eviction set via huge pages / pagemap -> cross-CORE attack.
 
 ## Log
 
-### 2026-12-09 — Phase 2 hardware characterization (for the cross-core / Stage 2 attack)
+### 2026-12-09 — Stage 2 prep: hardware characterization (cross-core)
 
 Characterized the machine we're about to attack across cores. Four small programs
 (`src/xcore_share.c`, `src/inclusivity_test.c`, `src/l2_evset.c`,
@@ -156,12 +156,12 @@ hardware data prefetcher**; the channel is prefetch-quiet (warm genuinely means
 phase1 channel helps by avoiding same-set eviction, NOT by dodging a next-line
 prefetcher (there isn't one).
 
-**Phase 2 status: COMPLETE.** All five items (private/shared, inclusivity,
+**Stage 2 characterization: COMPLETE.** All five items (private/shared, inclusivity,
 coherence, prefetcher, MMU/eviction set) measured. Stage 2 is unblocked: shared
 inclusive L2 + a working (if blunt) L2 eviction set. Next: cross-core covert
 channel, then cross-core AES recovery.
 
-### 2026-12-08 — Phase 1 recalibration (clean latency ladder + TLB finding)
+### 2026-12-08 — Stage 2 prep: latency recalibration (clean ladder + TLB finding)
 
 Re-ran the L1/L2/DRAM latency calibration on an **idle** board (`free -m`: 1177 MB
 free / 1393 available, `uptime` load 0.08) with a cleaned-up instrument

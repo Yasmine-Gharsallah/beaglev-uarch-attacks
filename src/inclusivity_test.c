@@ -1,4 +1,4 @@
-/* inclusivity_test.c — Phase 2: is the shared L2 inclusive of the private L1D?
+/* inclusivity_test.c — Stage 2 characterization: is the shared L2 inclusive of the private L1D?
  *
  * Holder on core 0 keeps a line in its L1D. Evictor on core 1 thrashes the
  * shared L2. Core 1 cannot touch core 0's private L1 directly, so the ONLY way

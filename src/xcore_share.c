@@ -1,4 +1,4 @@
-/* xcore_share.c — Phase 2: prove the L2 is shared between cores, measure latency.
+/* xcore_share.c — Stage 2 characterization: prove the L2 is shared between cores, measure latency.
  *
  * Observer pinned to core 0, "toucher" pinned to core 1, sharing one mmap page.
  * Core 0 times a shared line under three conditions:

@@ -1,4 +1,4 @@
-/* prefetch_probe.c — Phase 2: is there a hardware data prefetcher?
+/* prefetch_probe.c — Stage 2 characterization: is there a hardware data prefetcher?
  *
  * Read a short run of lines in a pattern (the "train"), then time a line further
  * along the pattern that we NEVER accessed. If it is already warm, a prefetcher

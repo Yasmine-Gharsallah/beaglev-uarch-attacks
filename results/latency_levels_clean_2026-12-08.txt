@@ -1,4 +1,4 @@
-# Phase 1 recalibration — latency_levels_clean.c
+# Latency recalibration (Stage 2 prep) — latency_levels_clean.c
 # Board: BeagleV Fire (SiFive U54), idle (free: 1177 MB free / 1393 available, load 0.08)
 # Date: 2026-12-08
 # Command: gcc -O2 latency_levels_clean.c -o latency_levels_clean && taskset -c 1 ./latency_levels_clean

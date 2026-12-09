@@ -1,4 +1,4 @@
-/* l2_evset.c — Phase 2: build + verify a surgical L2 eviction set, and measure
+/* l2_evset.c — Stage 2 characterization: build + verify a surgical L2 eviction set, and measure
  * the effective L2 associativity.
  *
  * L2 set index = physical bits [15:6]; bits [15:12] are above the 4 KB page

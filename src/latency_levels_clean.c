@@ -1,6 +1,6 @@
 /* Measure access latency at each cache level: L1, L2, DRAM — cleaned instrument.
  *
- * This is latency_levels.c with two Phase-1 recalibration improvements:
+ * This is latency_levels.c with two latency-recalibration improvements (Stage 2 prep):
  *
  *   1. Isolate pure DRAM latency from the TLB page-table walk.
  *      thrash() reads ~1024 pages and flushes the dTLB, so a plain post-thrash

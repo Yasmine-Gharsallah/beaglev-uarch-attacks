@@ -128,7 +128,7 @@ gcc -O2 phase2_2proc.c -o phase2_2proc && ./phase2_2proc               # two pro
 | Eviction strategy (cross-process) | thrash 13/16 in ~22 min → L1 eviction set 16/16 in 58 s |
 | **Latency recalibration (2026-12-08, clean)** | L1 = 6, L2 = 33, DRAM = 151 (pure) / 317 (with TLB walk); measured page-walk ≈ 166 cyc; `thrash` evicts ~97 % of the time |
 
-### Phase 2 — hardware characterization (measured 2026-12-09, for Stage 2)
+### Stage 2 — hardware characterization (measured 2026-12-09)
 
 | Question | Measured answer |
 |----------|-----------------|
@@ -150,14 +150,25 @@ paragraph in the final report.)
 
 ## 6. Roadmap
 
+**Stage 1 (two processes, same core, shared L1) — complete:**
 - [x] Phase 0 — setup & microarchitecture recon
 - [x] Phase 1 — timing primitive, cache readout, two-process covert channel
 - [x] Phase 2 — AES victim + round-1 key recovery + fast eviction set (single process)
-- [x] Phase 2b — all 16 key bytes (16/16, single process); two-process shared-table attack (16/16, 58 s) → **Stage 1 complete**
-- [x] Phase 2c — Stage 2 hardware characterization: L2 shared + **inclusive of L1D** (6→169), coherence ~35 cyc, no data prefetcher, L2 16-way/4-bank, working huge-page L2 eviction set (~64 lines)
-- [ ] Phase 3 — Stage 2: cross-core covert channel + AES recovery over the shared L2 (eviction set ready; bank-aware optimization pending)
-- [ ] Phase 4 — Stage 3: cross-container attack (Docker), prove isolation violation + measure capacity
-- [ ] Phase 5+ — new attacks, software + hardware countermeasures (180–200 h extensions)
+- [x] Phase 2b — all 16 key bytes (16/16, single process); two-process shared-table attack (16/16, 58 s)
+
+**Stage 2 (two processes, different cores, shared L2) — in progress:**
+- [x] Latency recalibration — clean L1/L2/DRAM ladder (6 / 33 / 151 cyc) + isolated the TLB page-walk
+- [x] Hardware characterization — L2 **shared** + **inclusive of L1D** (6→169), coherence ~35 cyc, **no data prefetcher**, L2 16-way/4-bank, working huge-page **L2 eviction set** (~64 lines)
+- [ ] Cross-core covert channel over the shared L2
+- [ ] Cross-core AES round-1 key recovery
+
+**Stage 3 (different cores + containers) — future:**
+- [ ] Cross-container attack (Docker): prove isolation violation + measure capacity
+- [ ] Beyond — new attacks, software + hardware countermeasures (180–200 h extensions)
+
+> Note: `phaseN_*.c` filenames and the "Phase 0–2b" labels above are the original
+> Stage 1 work units; the Stage 2 steps are named descriptively to avoid reusing
+> those numbers.
 
 ---
 
