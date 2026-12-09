@@ -5,11 +5,15 @@ were originally demonstrated on x86, on a **BeagleV Fire** (Microchip PolarFire 
 SiFive U54 cores). Target deliverable: the **180–200 hour** version (replicate known
 attacks across three isolation levels, then design new attacks and countermeasures).
 
-> **What works so far (Stage 1 complete):** a full cache-timing toolchain on RISC-V
-> (hit/miss discrimination, L1 eviction sets), a two-process **covert channel**
-> (98.98 %), and a **first-round AES-128 key-recovery attack** — recovering the top
-> nibble of **all 16 key bytes (16/16)** in one process (4.8 s), and **16/16 across a
-> real process boundary** (58 s) where the victim's key never leaves its own memory.
+> **What works so far (Stages 1 & 2 complete):** a full cache-timing toolchain on
+> RISC-V (hit/miss discrimination, L1 + huge-page L2 eviction sets), two-process
+> **covert channels** (same-core 98.98 %; cross-core over the shared L2), and a
+> **first-round AES-128 key-recovery attack** — recovering the top nibble of **all
+> 16 key bytes (16/16)** in one process (4.8 s), **16/16 across a real process
+> boundary** (58 s), and now the headline **16/16 across the core boundary** (49.6 s,
+> `src/xcore_aes.c`): a victim on core 1 and an attacker on core 0 that never reads
+> the victim's memory, leaking through the shared **inclusive L2**. The key never
+> leaves the victim.
 
 A detailed, explained write-up with figures is in [`docs/report.html`](docs/report.html)
 (open it and "Save as PDF" to get the PDF). The running experimental log is in
@@ -129,6 +133,7 @@ gcc -O2 phase2_2proc.c -o phase2_2proc && ./phase2_2proc               # two pro
 | **Latency recalibration (2026-12-08, clean)** | L1 = 6, L2 = 33, DRAM = 151 (pure) / 317 (with TLB walk); measured page-walk ≈ 166 cyc; `thrash` evicts ~97 % of the time |
 | **Cross-core covert channel (2 proc, different cores, shared L2)** | **99.3 % bit / 94.4 % byte**, ~460 bit/s (thrash) — comparable accuracy to same-core Stage 1, ~2× throughput |
 | **Cross-core covert channel — fast (L2 eviction set, huge pages)** | **~24,000 bit/s (~52×)**; bit ~99.0 % / byte ~92.6 % (speed/reliability trade-off) |
+| **Cross-core AES round-1 recovery (Stage 2 headline)** | **16/16 nibbles across the core boundary** (64/128 key bits) in 49.6 s; victim core 1, attacker core 0, shared-huge-page tables + L2 eviction set (Evict+Reload). Calibration L2-hit=28 / DRAM=173; matching-nibble hot-rate 100 % vs ~90 % floor (+9–10 % round-1 margin) |
 
 ### Stage 2 — hardware characterization (measured 2026-12-09)
 
@@ -140,7 +145,7 @@ gcc -O2 phase2_2proc.c -o phase2_2proc && ./phase2_2proc               # two pro
 | Hardware data prefetcher | **none detectable** (~0% across distance/stride/train sweeps) — channel is prefetch-quiet |
 | L2 geometry / eviction set | effective associativity **16** (4 banks × 512 sets × 16 ways; sysfs "32-way" is the aggregate). Huge-page L2 eviction set works; **~64 congruent lines** for reliable eviction |
 
-Programs: `src/xcore_share.c`, `src/inclusivity_test.c`, `src/l2_evset.c`, `src/prefetch_probe.c`. Details in `notes/LAB_NOTEBOOK.md`.
+Programs: `src/xcore_share.c`, `src/inclusivity_test.c`, `src/l2_evset.c`, `src/prefetch_probe.c`, and the headline `src/xcore_aes.c` (cross-core AES recovery). Details in `notes/LAB_NOTEBOOK.md`.
 
 ### Notable methodological finding
 At `-O2`, a victim whose output is unused is **optimized away**, giving a flat ~7 %
@@ -162,9 +167,10 @@ paragraph in the final report.)
 - [x] Latency recalibration — clean L1/L2/DRAM ladder (6 / 33 / 151 cyc) + isolated the TLB page-walk
 - [x] Hardware characterization — L2 **shared** + **inclusive of L1D** (6→169), coherence ~35 cyc, **no data prefetcher**, L2 16-way/4-bank, working huge-page **L2 eviction set** (~64 lines)
 - [x] Cross-core covert channel over the shared L2 — 99.3 % bit / 94.4 % byte, ~460 bit/s (`src/xcore_covert.c`); L2-eviction-set version ~24,000 bit/s (`src/xcore_covert_fast.c`)
-- [ ] Cross-core AES round-1 key recovery
+- [x] Cross-core AES round-1 key recovery — **16/16 nibbles across cores** in 49.6 s (`src/xcore_aes.c`): victim core 1, attacker core 0, shared-huge-page tables, L2-eviction-set Evict+Reload
 
 **Stage 3 (different cores + containers) — future:**
+- [ ] Prime+Probe with **no shared memory** (the honest primitive for containers, which share no pages) — the Stage-2 attack's no-shared-memory escalation
 - [ ] Cross-container attack (Docker): prove isolation violation + measure capacity
 - [ ] Beyond — new attacks, software + hardware countermeasures (180–200 h extensions)
 

@@ -240,6 +240,47 @@ run-to-run board state + the cleaner TLB-controlled instrument, **not** a code
 change (diffed `latency_levels.c` vs the re-typed version: functionally identical).
 Report DRAM honestly as "~151 pure, ~317 with a TLB walk".
 
+### 2026-12-09 — Stage 2 HEADLINE: cross-core AES round-1 key recovery (16/16)
+
+The real threat model, working end to end. VICTIM pinned to **core 1** holds a
+secret AES-128 key and encrypts attacker-chosen plaintexts via table-based AES;
+ATTACKER on **core 0** never reads the victim's memory. The cross-core analogue
+of Stage 1's `phase2_2proc.c`, with the two Stage-2 pieces swapped in: the Te
+tables live in a **shared huge page** (so the attacker knows their L2 sets), and
+eviction is the **surgical L2 eviction set** (64 congruent lines, 64 KB stride,
+2 huge pages) instead of the L1 set. Program: `src/xcore_aes.c`.
+
+Reserve 3 huge pages first (don't persist), then:
+```
+gcc -O2 xcore_aes.c -o xcore_aes && ./xcore_aes
+```
+
+**RESULT (first run): 16/16 top nibbles across the core boundary = 64 of 128
+key bits, in 49.6 s.** `recovered = actual = A4D96B3A704C3186`.
+
+Calibration: **L2-hit = 28, DRAM = 173 -> threshold = 100 cyc** (clean ~145-cyc
+gap). This is the whole attack: the shared L2 is **inclusive**, so the victim's
+core-1 access makes the line visible from core 0 at 28 instead of 173.
+
+**KEY SCIENTIFIC POINT — the signal is a round-1 spike above a later-round floor.**
+Matching nibble hot-rate = **100 %**; runner-up nibbles sit at **~90 %**, NOT ~0 %.
+That ~90 % floor is rounds 2-10 touching the watched line anyway after our
+eviction; the matching nibble is the only one pushed to 100 % because **round 1
+touches it deterministically**. So the **+9-10 % margin IS the isolated round-1
+leak** standing above the later-round noise. Confirms the dilution reasoning:
+the discriminator is a statistical hot-rate spike, which is why it needs many
+samples (SAMPLES=4000/nibble here).
+
+**Minor:** Te3 bytes (3,7,11,15) read 97 % at the matching nibble vs 100 % for
+Te0-Te2 — occasional eviction/reload miss even on the match (64-line set is
+~98-100 % effective, consistent). Margins still ~+9 %, so every byte is
+unambiguous; not worth chasing. Output captured in
+`results/xcore_aes_2026-12-09.txt`.
+
+**Stage 2 is now COMPLETE** (recalibration + characterization + cross-core covert
+channel + cross-core AES recovery). Next: Stage 3 — Prime+Probe with NO shared
+memory (the honest fit for containers, since cross-container shares no pages).
+
 ### 2026-?? — Phase 0 start
 - [ ] Booted board, logged in via SSH (`ssh beagle@192.168.7.2`).
 - [ ] Ran recon script, pasted output below.
