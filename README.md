@@ -128,6 +128,18 @@ gcc -O2 phase2_2proc.c -o phase2_2proc && ./phase2_2proc               # two pro
 | Eviction strategy (cross-process) | thrash 13/16 in ~22 min → L1 eviction set 16/16 in 58 s |
 | **Latency recalibration (2026-12-08, clean)** | L1 = 6, L2 = 33, DRAM = 151 (pure) / 317 (with TLB walk); measured page-walk ≈ 166 cyc; `thrash` evicts ~97 % of the time |
 
+### Phase 2 — hardware characterization (measured 2026-12-09, for Stage 2)
+
+| Question | Measured answer |
+|----------|-----------------|
+| Private vs shared caches | L1 **private** (per core), L2 **shared** by all 4 cores; cross-core access 68 cyc vs 493 cold |
+| L2 inclusive of L1D? | **Yes** — core 1 evicting the shared L2 knocks the line out of core 0's private L1 (6 → 169). Enables cross-core Evict+Reload. |
+| Coherence cost | cross-core L2 hit ≈ 68 cyc = local L2 (33) + **~35 cyc** |
+| Hardware data prefetcher | **none detectable** (~0% across distance/stride/train sweeps) — channel is prefetch-quiet |
+| L2 geometry / eviction set | effective associativity **16** (4 banks × 512 sets × 16 ways; sysfs "32-way" is the aggregate). Huge-page L2 eviction set works; **~64 congruent lines** for reliable eviction |
+
+Programs: `src/xcore_share.c`, `src/inclusivity_test.c`, `src/l2_evset.c`, `src/prefetch_probe.c`. Details in `notes/LAB_NOTEBOOK.md`.
+
 ### Notable methodological finding
 At `-O2`, a victim whose output is unused is **optimized away**, giving a flat ~7 %
 signal and wrong recovery. Fix: consume the ciphertext into a `volatile` sink so the
@@ -142,7 +154,8 @@ paragraph in the final report.)
 - [x] Phase 1 — timing primitive, cache readout, two-process covert channel
 - [x] Phase 2 — AES victim + round-1 key recovery + fast eviction set (single process)
 - [x] Phase 2b — all 16 key bytes (16/16, single process); two-process shared-table attack (16/16, 58 s) → **Stage 1 complete**
-- [ ] Phase 3 — Stage 2: cross-core attack over the shared L2 (needs physical-address eviction sets / huge pages)
+- [x] Phase 2c — Stage 2 hardware characterization: L2 shared + **inclusive of L1D** (6→169), coherence ~35 cyc, no data prefetcher, L2 16-way/4-bank, working huge-page L2 eviction set (~64 lines)
+- [ ] Phase 3 — Stage 2: cross-core covert channel + AES recovery over the shared L2 (eviction set ready; bank-aware optimization pending)
 - [ ] Phase 4 — Stage 3: cross-container attack (Docker), prove isolation violation + measure capacity
 - [ ] Phase 5+ — new attacks, software + hardware countermeasures (180–200 h extensions)
 

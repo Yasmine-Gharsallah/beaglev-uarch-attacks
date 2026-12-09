@@ -107,6 +107,60 @@ Next (Stage 2): L2 eviction set via huge pages / pagemap -> cross-CORE attack.
 
 ## Log
 
+### 2026-12-09 — Phase 2 hardware characterization (for the cross-core / Stage 2 attack)
+
+Characterized the machine we're about to attack across cores. Four small programs
+(`src/xcore_share.c`, `src/inclusivity_test.c`, `src/l2_evset.c`,
+`src/prefetch_probe.c`), all pinned, idle board.
+
+**Topology (sysfs, `/sys/.../cpu0/cache/index*`).** L1-I and L1-D: 32K, 8-way,
+64 sets, `shared_cpu_list = 0` → **private per core**. L2: 2048K, "32-way",
+1024 sets, `shared_cpu_list = 0-3` → **shared by all 4 cores**. Kernel 6.1.33.
+
+**Cross-core sharing (`xcore_share.c`).** Observer core 0, toucher core 1, shared
+mmap line. Medians: OWN=6, **XCORE=68**, COLD=493. Core 0 never touched the line
+yet reads it in 68 cyc after core 1 touched it → **L2 is the shared channel**,
+confirmed. Cross-core L2 hit ≈ 68 = local L2 (33) + **~35 cyc coherence** (line
+still live in core 1's L1 → directory/snoop before L2 serves it). First measured
+coherence cost. Cross-core "present vs DRAM" threshold ≈ 200–250.
+
+**L2 inclusivity (`inclusivity_test.c`).** Holder core 0 keeps a line in L1D;
+evictor core 1 thrashes the shared L2 (can't touch core 0's private L1 directly).
+CONTROL=6, **TEST=169**. Core 1's L2 eviction knocked core 0's L1 copy out →
+**L2 is INCLUSIVE of L1D** (matches SiFive docs: inclusive of L1D, not of L1I).
+Consequence: cross-core Evict+Reload is viable — an attacker on another core
+reaches the victim's private L1 via back-invalidation from the shared inclusive L2.
+(Note: can't test this same-core — L1 index [11:6] ⊂ L2 index [15:6], so any
+L2-congruent set is also L1-congruent; the test must be cross-core.)
+
+**L2 eviction set + associativity (`l2_evset.c`).** Needs huge pages. GOTCHA:
+`nr_hugepages` does NOT persist and got reclaimed to 0 between runs; re-reserve
+with `sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches; echo 1 >
+/proc/sys/vm/compact_memory; echo 24 > /proc/sys/vm/nr_hugepages'` right before
+running. THP is unavailable (`no THP`); `/proc/self/pagemap` is readable but PFN
+is zeroed for non-root — so huge pages are the route (2 MB page → bits [20:0]
+known → full L2 set index [15:6] known from the virtual address). Candidates
+stride 64 KB (fix bits [15:0]). Eviction-vs-N sweep: 0% for N<16, onset exactly
+at **N=16 (42%)**, 97% at 32, **~100% at N≥64**. → **effective associativity 16**
+(4 banks × 512 sets × 16 ways, per SiFive docs; sysfs "32-way/1024-set" is the
+aggregate). Need ~48–64 congruent lines in practice (non-ideal replacement +
+the 4-bank interleave dilutes a plain 64 KB stride; ~1/4 land in the target's
+bank). Optimization for later: bank-aware set → ~16–24 lines.
+
+**Prefetcher (`prefetch_probe.c`).** Train a stride pattern, then time a line we
+never accessed; warm ⇒ prefetched. All within one 4 KB page (no TLB confound),
+rolling 32 MB buffer for cold trials. Result: **~0% everywhere** — distance
+d=1..24, train length T=1..8, strides 64/128/256 all cold. → **no detectable
+hardware data prefetcher**; the channel is prefetch-quiet (warm genuinely means
+"touched"). Corrects an earlier assumption: the 512-byte slot spacing in the
+phase1 channel helps by avoiding same-set eviction, NOT by dodging a next-line
+prefetcher (there isn't one).
+
+**Phase 2 status: COMPLETE.** All five items (private/shared, inclusivity,
+coherence, prefetcher, MMU/eviction set) measured. Stage 2 is unblocked: shared
+inclusive L2 + a working (if blunt) L2 eviction set. Next: cross-core covert
+channel, then cross-core AES recovery.
+
 ### 2026-12-08 — Phase 1 recalibration (clean latency ladder + TLB finding)
 
 Re-ran the L1/L2/DRAM latency calibration on an **idle** board (`free -m`: 1177 MB
