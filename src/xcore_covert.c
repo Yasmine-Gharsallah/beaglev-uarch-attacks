@@ -60,8 +60,16 @@ int main(void){
     if(region==MAP_FAILED){perror("mmap");return 1;}
     memset(region,1,rsz);
     ctrl_t *c=(ctrl_t*)region;
+
+    /*Each slot is one cache line used as one bit. 
+    To send a byte, the sender touches (reads) the slots whose bits are 1. 
+    The receiver later times all 8 slots: a fast slot = that line is cached = bit was 1;
+    a slow slot = bit was 0. 
+    The 512‑byte spacing puts each slot in a different cache set so they don't evict each other.*/
+    
     volatile uint8_t *page1=(volatile uint8_t*)region+4096;
     volatile uint8_t *slot[NBITS];
+    
     for(int i=0;i<NBITS;i++) slot[i]=page1 + (size_t)i*SLOT_STRIDE;
     volatile uint8_t *tlbwarm=page1 + 4032;
     c->req=0;c->ack=0;c->fin=0;
