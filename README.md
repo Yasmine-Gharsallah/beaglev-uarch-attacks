@@ -10,10 +10,12 @@ attacks across three isolation levels, then design new attacks and countermeasur
 > **covert channels** (same-core 98.98 %; cross-core over the shared L2), and a
 > **first-round AES-128 key-recovery attack** — recovering the top nibble of **all
 > 16 key bytes (16/16)** in one process (4.8 s), **16/16 across a real process
-> boundary** (58 s), and now the headline **16/16 across the core boundary** (49.6 s,
+> boundary** (58 s), and the headline **16/16 across the core boundary** (49.6 s,
 > `src/xcore_aes.c`): a victim on core 1 and an attacker on core 0 that never reads
 > the victim's memory, leaking through the shared **inclusive L2**. The key never
-> leaves the victim.
+> leaves the victim. **Stage 3 started:** a **shared-nothing** covert channel —
+> two independent processes, **no shared memory**, **clock-synchronized** (no
+> handshake) — moves bytes cross-core at **99.4 %** via Prime+Probe (`src/xcore_pp_clk_*.c`).
 
 A detailed, explained write-up with figures is in [`docs/report.html`](docs/report.html)
 (open it and "Save as PDF" to get the PDF). The running experimental log is in
@@ -134,6 +136,8 @@ gcc -O2 phase2_2proc.c -o phase2_2proc && ./phase2_2proc               # two pro
 | **Cross-core covert channel (2 proc, different cores, shared L2)** | **99.3 % bit / 94.4 % byte**, ~460 bit/s (thrash) — comparable accuracy to same-core Stage 1, ~2× throughput |
 | **Cross-core covert channel — fast (L2 eviction set, huge pages)** | **~24,000 bit/s (~52×)**; bit ~99.0 % / byte ~92.6 % (speed/reliability trade-off) |
 | **Cross-core AES round-1 recovery (Stage 2 headline)** | **16/16 nibbles across the core boundary** (64/128 key bits) in 49.6 s; victim core 1, attacker core 0, shared-huge-page tables + L2 eviction set (Evict+Reload). Calibration L2-hit=28 / DRAM=173; matching-nibble hot-rate 100 % vs ~90 % floor (+9–10 % round-1 margin) |
+| **Cross-core Prime+Probe detection (no shared memory)** | **97.9 %** eviction detected / **0 %** false alarm — core 0 sees core 1 touch a shared L2 set with zero shared memory (`src/pp_diag_*.c`) |
+| **Shared-nothing covert channel (2 proc, 2 cores)** | **99.4 % bit / 98.2 % byte**, ~3.3 kbit/s — **no fork, no shared memory, clock-synchronized** (no handshake). Serial Prime+Probe on one set + 3× majority vote (`src/xcore_pp_clk_*.c`). Removes all three "crutches" of the earlier channels |
 
 ### Stage 2 — hardware characterization (measured 2026-12-09)
 
@@ -169,8 +173,9 @@ paragraph in the final report.)
 - [x] Cross-core covert channel over the shared L2 — 99.3 % bit / 94.4 % byte, ~460 bit/s (`src/xcore_covert.c`); L2-eviction-set version ~24,000 bit/s (`src/xcore_covert_fast.c`)
 - [x] Cross-core AES round-1 key recovery — **16/16 nibbles across cores** in 49.6 s (`src/xcore_aes.c`): victim core 1, attacker core 0, shared-huge-page tables, L2-eviction-set Evict+Reload
 
-**Stage 3 (different cores + containers) — future:**
-- [ ] Prime+Probe with **no shared memory** (the honest primitive for containers, which share no pages) — the Stage-2 attack's no-shared-memory escalation
+**Stage 3 (different cores + containers) — in progress:**
+- [x] **Shared-nothing covert channel** — no fork, **no shared memory**, **clock-synchronized** (no handshake): two independent programs on two cores communicate via **Prime+Probe** over the shared inclusive L2. **99.4 % bit / 98.2 % byte** (`src/xcore_pp_clk_*.c`, engine `src/pp_common.h`, diagnostic `src/pp_diag_*.c`). Cross-core Prime+Probe measured at 97.9 %/0 %. Finding: 8 parallel sets interfere via the L2 4-bank structure → serial on one proven set; bank-aware set = path back to high bandwidth. Full writeup: `docs/code/10_xcore_pp_clk.md`.
+- [ ] Prime+Probe **AES key recovery** with no shared tables (reuse the covert-channel primitive)
 - [ ] Cross-container attack (Docker): prove isolation violation + measure capacity
 - [ ] Beyond — new attacks, software + hardware countermeasures (180–200 h extensions)
 

@@ -281,6 +281,63 @@ unambiguous; not worth chasing. Output captured in
 channel + cross-core AES recovery). Next: Stage 3 — Prime+Probe with NO shared
 memory (the honest fit for containers, since cross-container shares no pages).
 
+### 2026-12-15 — Stage 3: shared-nothing cross-core covert channel (99.4 %)
+
+Rebuilt the cross-core covert channel to remove the three "crutches" the professor
+flagged, **all at once**: (1) no `fork` — two fully independent programs; (2) **no
+shared memory**; (3) sync **not** via shared memory — a shared-clock rendezvous, no
+handshake. Files: engine `src/pp_common.h`, `src/xcore_pp_clk_{sender,receiver}.c`,
+diagnostic `src/pp_diag_{sender,receiver}.c`, abandoned handshake attempts
+`src/xcore_pp_{sender,receiver}.c`. Full writeup: `docs/code/10_xcore_pp_clk.md`.
+
+**No shared memory → Evict+Reload is impossible → switched to Prime+Probe.** E+R
+needs both sides to touch the same physical line (= shared memory). P+P shares only a
+cache *set*: each process `mmap`s its **own private** huge pages and both use the same
+offsets, so same-offset lines in different huge pages map to the **same physical L2
+set** (set index = phys[15:6], and a 2 MB huge page pins virtual[20:0]==phys[20:0]).
+Sender evicts its lines in set S → pushes out the receiver's primed lines in set S
+(cross-core, via the inclusive L2) → receiver's probe is slow = bit 1.
+
+**Clock sync.** `CLOCK_MONOTONIC` is system-wide, so both read one timeline (no drift).
+Both compute the same rendezvous (next 5 s boundary) and then run fixed 100 µs frames;
+frame `i` is at `start + i*FRAME_NS` for both, so they stay aligned with zero messages.
+
+**THE DEBUGGING ARC (8 attempts — the result is the journey):**
+1. Cache-based REQ/ACK handshake → 50 %. Bug: calibrated the threshold on a set the
+   partner was already hammering → garbage threshold (3315 vs 3375).
+2. Calibrate on a neutral set (clean 455 vs 3033) → still 50 %. Handshake *slipped*:
+   nothing forced one sender step per receiver step.
+3. 4-phase interlocked handshake → still 50 %. Root cause: **probing re-primes the
+   set**, so a waiter reads "signal cleared" for an instant while it's still asserted.
+   Lock-free mutual cache sync is genuinely nasty.
+4. **DIAGNOSTIC** (`pp_diag_*`): sender hammers one set continuously, receiver watches.
+   Alone → **0 %** evicted; with sender → **97.9 %** evicted, **0 %** false alarm.
+   Proves cross-core P+P works perfectly → every failure above was *purely* the sync.
+5. Abandon cache handshake → **clock sync** → **95.4 %**. Big jump.
+6. "Improved" sampling (prime mid-frame) → **78 %** (worse!). Lesson: the receiver must
+   **prime in the quiet, before the sender hammers** — priming during the hammer
+   disturbs 0-bit sets → false 1s.
+7. 3× majority vote → **94 %** (barely helped). Because errors were **systematic**, not
+   random — same bytes failed the same way. The 8 parallel sets **interfere** (they
+   share one L2 bank, per the Stage-2 4-bank finding); voting can't fix systematic errors.
+8. **Serial, single set + 3× vote → 99.4 % bit / 98.2 % byte.** Only one set active →
+   no inter-set interference → errors become random → voting works. **WORKING.**
+
+**Self-calibration** is local (no comms): prime→probe = fast (~470), prime→self-evict→
+probe = slow (~2900), threshold = midpoint (~1680), measured on the neutral set.
+
+**Trade-off (honest):** 3.3 kbit/s — the cost of serial transmission + 3× voting. The
+bandwidth lever is a **bank-aware set** (offsets in *different* L2 banks) so several
+bits go in parallel without interference. That's the next optimization.
+
+**Takeaways for the report:** (a) a cache side channel needs **no shared memory** —
+P+P shares only a set, agreed via equal huge-page offsets; (b) sync can ride a **shared
+clock** instead of shared memory; (c) parallel sets collide through the **4-bank L2**
+as systematic errors redundancy can't fix; (d) when stuck, **build the one-variable
+diagnostic** — 3 sync rewrites failed before a 10-line test localized the real problem.
+
+Next: port this P+P primitive to **AES key recovery** (no shared tables), then containers.
+
 ### 2026-?? — Phase 0 start
 - [ ] Booted board, logged in via SSH (`ssh beagle@192.168.7.2`).
 - [ ] Ran recon script, pasted output below.
